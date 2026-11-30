@@ -257,8 +257,8 @@ operator can maintain every operand.
 | Type | True means | False means |
 |---|---|---|
 | `Available` | Every component reports available. For the current API component, all desired Deployment replicas are available. | At least one component is missing, unavailable, or not fully ready. |
-| `Progressing` | At least one component is rolling out. | All observed components have completed rollout. |
-| `Degraded` | The latest reconcile found a missing referenced Secret or another reconciliation error. | No failure signal was found. |
+| `Progressing` | At least one component is rolling out. | All observed components have completed rollout, or a rollout has stalled (`ProgressDeadlineExceeded`). |
+| `Degraded` | The latest reconcile found a missing referenced Secret, another reconciliation error, or an operand Deployment has exceeded its progress deadline. | No failure signal was found. |
 
 For the API component, `/readyz` requires a working database connection.
 Consequently, `Available=True` implies the API Deployment has ready replicas
@@ -277,9 +277,11 @@ as published vocabulary rather than free-form text.
 | `Available` | `False` | `DeploymentNotReady` | A Deployment has some, but not all, desired replicas available. |
 | `Progressing` | `True` | `RolloutInProgress` | An operand Deployment has not completed rollout of its current generation. |
 | `Progressing` | `False` | `RolloutComplete` | All observed operand Deployments are fully rolled out and stable. |
+| `Progressing` | `False` | `ProgressDeadlineExceeded` | An operand Deployment has exceeded its progress deadline; the rollout has stalled. |
 | `Degraded` | `False` | `AsExpected` | No reconciliation failure was detected. |
 | `Degraded` | `True` | `ReferencedSecretMissing` | A database or TLS Secret reference does not resolve in the operator namespace. |
 | `Degraded` | `True` | `ReconcileError` | Any other error prevented the latest reconcile from reaching or maintaining the desired state. |
+| `Degraded` | `True` | `ProgressDeadlineExceeded` | An operand Deployment has exceeded its progress deadline; the rollout has stalled and may require administrator intervention. |
 
 Each condition's `observedGeneration` is the CR generation against which that
 specific condition was evaluated. `lastTransitionTime` changes only when the
@@ -295,9 +297,11 @@ new generation, preserving the last actually observed component health.
 `status.components` carries the conditions of each bundle component under its
 name (e.g. `api` or `sentinel-clusters`), using the same `metav1.Condition`
 type and the same reason vocabulary as the top-level conditions, but scoped to
-that single component. Recognized types are `Available` and `Progressing`;
-`Degraded` is operator-level only, since components cannot observe
-controller-level failures such as a missing referenced Secret.
+that single component. Recognized types are `Available`, `Progressing`, and
+`Degraded`. A component's `Degraded` is `True` only when its Deployment's
+rollout has stalled (`ProgressDeadlineExceeded`). Reconcile errors and missing
+Secrets are reported only in the top-level `Degraded` condition; if either is
+present, it is what the top-level condition reports.
 
 The list is sorted by component name and rebuilt on every successful reconcile:
 an entry is removed when its component disappears from the bundle, and a

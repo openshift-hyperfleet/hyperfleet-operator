@@ -658,6 +658,55 @@ var _ = Describe("HyperFleetConfig Controller", func() {
 		Expect(conditionByType(cr, hyperfleetv1alpha1.ConditionProgressing).Reason).To(Equal(hyperfleetv1alpha1.ReasonRolloutInProgress))
 	})
 
+	It("reports Degraded=True and Progressing=False when an operand Deployment exceeds its progress deadline", func() {
+		By("creating the referenced secrets so Degraded can only come from the stalled rollout")
+		createReferencedSecrets()
+		doReconcile()
+		markAllDeploymentsReady()
+		doReconcile()
+		Expect(conditionByType(getCR(), hyperfleetv1alpha1.ConditionDegraded).Status).To(Equal(metav1.ConditionFalse))
+
+		By("simulating the Deployment controller giving up on the API and clusters Sentinel rollouts")
+		stall := func(dep *appsv1.Deployment) {
+			dep.Status.AvailableReplicas = 0
+			dep.Status.ReadyReplicas = 0
+			dep.Status.Conditions = []appsv1.DeploymentCondition{{
+				Type:   appsv1.DeploymentProgressing,
+				Status: corev1.ConditionFalse,
+				Reason: "ProgressDeadlineExceeded",
+			}}
+		}
+		patchDeploymentStatus(apicomponent.ResourceName, stall)
+		patchDeploymentStatus(sentinelcomponent.ResourceName("clusters"), stall)
+
+		doReconcile()
+		cr := getCR()
+		Expect(conditionByType(cr, hyperfleetv1alpha1.ConditionDegraded).Status).To(Equal(metav1.ConditionTrue))
+		Expect(conditionByType(cr, hyperfleetv1alpha1.ConditionDegraded).Reason).To(Equal(hyperfleetv1alpha1.ReasonProgressDeadlineExceeded))
+		Expect(conditionByType(cr, hyperfleetv1alpha1.ConditionProgressing).Status).To(Equal(metav1.ConditionFalse))
+		Expect(conditionByType(cr, hyperfleetv1alpha1.ConditionProgressing).Reason).To(Equal(hyperfleetv1alpha1.ReasonProgressDeadlineExceeded))
+
+		apiProgressing := componentConditionByType(cr, apicomponent.ComponentName, hyperfleetv1alpha1.ConditionProgressing)
+		Expect(apiProgressing.Status).To(Equal(metav1.ConditionFalse))
+		Expect(apiProgressing.Reason).To(Equal(hyperfleetv1alpha1.ReasonProgressDeadlineExceeded))
+
+		apiDegraded := componentConditionByType(cr, apicomponent.ComponentName, hyperfleetv1alpha1.ConditionDegraded)
+		Expect(apiDegraded.Status).To(Equal(metav1.ConditionTrue))
+		Expect(apiDegraded.Reason).To(Equal(hyperfleetv1alpha1.ReasonProgressDeadlineExceeded))
+
+		By("verifying only the stalled Sentinel reports Degraded")
+		for _, rt := range sentinelResourceTypes {
+			sentinelDegraded := componentConditionByType(cr, sentinelcomponent.ComponentName+"-"+rt, hyperfleetv1alpha1.ConditionDegraded)
+			if rt == "clusters" {
+				Expect(sentinelDegraded.Status).To(Equal(metav1.ConditionTrue), "sentinel %s", rt)
+				Expect(sentinelDegraded.Reason).To(Equal(hyperfleetv1alpha1.ReasonProgressDeadlineExceeded), "sentinel %s", rt)
+				continue
+			}
+			Expect(sentinelDegraded.Status).To(Equal(metav1.ConditionFalse), "sentinel %s", rt)
+			Expect(sentinelDegraded.Reason).To(Equal(hyperfleetv1alpha1.ReasonAsExpected), "sentinel %s", rt)
+		}
+	})
+
 	It("reports Available=False when the operand Deployment goes down after having been healthy", func() {
 		doReconcile()
 		markAllDeploymentsReady()

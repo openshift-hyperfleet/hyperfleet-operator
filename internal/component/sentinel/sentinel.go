@@ -135,6 +135,7 @@ func (c *Component) Conditions(_ context.Context, _ *hyperfleetv1alpha1.HyperFle
 	return []metav1.Condition{
 		availableCondition(dep, c.ResourceType),
 		progressingCondition(dep, c.ResourceType),
+		component.DegradedCondition(dep, fmt.Sprintf("Sentinel (%s)", c.ResourceType)),
 	}, nil
 }
 
@@ -203,7 +204,8 @@ func availableCondition(dep *appsv1.Deployment, resourceType string) metav1.Cond
 }
 
 // progressingCondition derives Progressing from the same signals Kubernetes
-// uses for rollout completion; see api.progressingCondition.
+// uses for rollout completion; see api.progressingCondition. When the
+// Deployment has exceeded its progress deadline, Progressing is False.
 func progressingCondition(dep *appsv1.Deployment, resourceType string) metav1.Condition {
 	if dep == nil {
 		return metav1.Condition{
@@ -211,6 +213,15 @@ func progressingCondition(dep *appsv1.Deployment, resourceType string) metav1.Co
 			Status:  metav1.ConditionTrue,
 			Reason:  hyperfleetv1alpha1.ReasonRolloutInProgress,
 			Message: fmt.Sprintf("the Sentinel (%s) Deployment does not exist yet", resourceType),
+		}
+	}
+
+	if component.IsProgressDeadlineExceeded(dep) {
+		return metav1.Condition{
+			Type:    hyperfleetv1alpha1.ConditionProgressing,
+			Status:  metav1.ConditionFalse,
+			Reason:  hyperfleetv1alpha1.ReasonProgressDeadlineExceeded,
+			Message: fmt.Sprintf("the Sentinel (%s) Deployment has exceeded its progress deadline", resourceType),
 		}
 	}
 

@@ -276,8 +276,8 @@ spec:
                     conditions:
                       description: |-
                         conditions are the current conditions for the component, updated after
-                        each reconcile. Recognized types are Available and Progressing. A
-                        condition's observedGeneration can lag behind the current
+                        each reconcile. Recognized types are Available, Progressing, and
+                        Degraded. A condition's observedGeneration can lag behind the current
                         .metadata.generation if the reconcile failed before component health
                         was collected; such entries are left untouched until a later,
                         successful reconcile.

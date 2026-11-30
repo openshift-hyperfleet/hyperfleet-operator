@@ -129,6 +129,10 @@ const (
 	ReasonReferencedSecretMissing = "ReferencedSecretMissing"
 	// ReasonReconcileError: Degraded=True — a component failed to render or apply during the most recent reconcile.
 	ReasonReconcileError = "ReconcileError"
+	// ReasonProgressDeadlineExceeded: Degraded=True / Progressing=False — an
+	// operand Deployment has exceeded its progress deadline; the rollout has
+	// stalled and may require intervention.
+	ReasonProgressDeadlineExceeded = "ProgressDeadlineExceeded"
 )
 
 // SecretReference references a Secret by name. Referenced Secrets must live in
@@ -313,8 +317,8 @@ type ComponentConditions struct {
 	Name string `json:"name"`
 
 	// conditions are the current conditions for the component, updated after
-	// each reconcile. Recognized types are Available and Progressing. A
-	// condition's observedGeneration can lag behind the current
+	// each reconcile. Recognized types are Available, Progressing, and
+	// Degraded. A condition's observedGeneration can lag behind the current
 	// .metadata.generation if the reconcile failed before component health
 	// was collected; such entries are left untouched until a later,
 	// successful reconcile.

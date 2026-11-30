@@ -55,8 +55,12 @@ the `operand` metric label.
 rendered objects in place after applying them, so this method must derive health
 from the supplied `applied` slice. It should return the component-level
 `Available` and `Progressing` observations needed by the controller's rollup and
-must use the published reason constants. Controller errors and missing Secret
-references are rolled into `Degraded` centrally.
+must use the published reason constants. Deployment-backed components also
+return `Degraded` via `component.DegradedCondition`, which is `True` only when
+the Deployment's rollout has stalled (`ProgressDeadlineExceeded`). The
+controller adds its own `Degraded` signals for reconcile errors and missing
+Secrets; if either is present, it is what the top-level `Degraded` condition
+reports.
 
 `Conditions` must return at least one condition — normally `Available` — on
 every successful call, even when health cannot be determined (report a

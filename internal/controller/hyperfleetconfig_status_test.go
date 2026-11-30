@@ -361,3 +361,160 @@ func TestAggregateStatusSameCountNameSwapReportsChange(t *testing.T) {
 		"a same-count bare-entry name swap must report a change or the persisted status keeps the stale name")
 	g.Expect(cr.Status.Components[1].Name).To(Equal("sentinel-nodepools"))
 }
+
+func TestAggregateStatusUnknownProgressingIsNotReportedAsComplete(t *testing.T) {
+	g := NewWithT(t)
+
+	// A component that cannot tell whether it is rolling out must not be
+	// reported as complete, and wins over a stalled component.
+	cr := &hyperfleetv1alpha1.HyperFleetConfig{}
+	cr.Generation = 1
+	componentConditions := []hyperfleetv1alpha1.ComponentConditions{
+		componentEntry("api",
+			condition(hyperfleetv1alpha1.ConditionProgressing, metav1.ConditionFalse, hyperfleetv1alpha1.ReasonProgressDeadlineExceeded)),
+		componentEntry("sentinel-clusters",
+			condition(hyperfleetv1alpha1.ConditionProgressing, metav1.ConditionUnknown, hyperfleetv1alpha1.ReasonRolloutInProgress)),
+	}
+
+	aggregateStatus(cr, componentConditions, true, nil, nil)
+
+	progressing := conditionByType(cr, hyperfleetv1alpha1.ConditionProgressing)
+	g.Expect(progressing.Status).To(Equal(metav1.ConditionUnknown))
+	g.Expect(progressing.Reason).To(Equal(hyperfleetv1alpha1.ReasonRolloutInProgress))
+}
+
+func TestAggregateStatusDegraded(t *testing.T) {
+	stalled := condition(hyperfleetv1alpha1.ConditionDegraded, metav1.ConditionTrue, hyperfleetv1alpha1.ReasonProgressDeadlineExceeded)
+	healthy := condition(hyperfleetv1alpha1.ConditionDegraded, metav1.ConditionFalse, hyperfleetv1alpha1.ReasonAsExpected)
+
+	tests := []struct {
+		name           string
+		components     []hyperfleetv1alpha1.ComponentConditions
+		collected      bool
+		missingSecrets []string
+		reconcileErr   error
+		wantStatus     metav1.ConditionStatus
+		wantReason     string
+	}{
+		{
+			name:       "a component's Degraded=True bubbles up",
+			components: []hyperfleetv1alpha1.ComponentConditions{componentEntry("api", stalled)},
+			collected:  true,
+			wantStatus: metav1.ConditionTrue,
+			wantReason: hyperfleetv1alpha1.ReasonProgressDeadlineExceeded,
+		},
+		{
+			name: "one degraded component among healthy ones bubbles up",
+			components: []hyperfleetv1alpha1.ComponentConditions{
+				componentEntry("api", healthy),
+				componentEntry("sentinel-clusters", stalled),
+			},
+			collected:  true,
+			wantStatus: metav1.ConditionTrue,
+			wantReason: hyperfleetv1alpha1.ReasonProgressDeadlineExceeded,
+		},
+		{
+			name: "no degraded component reports AsExpected",
+			components: []hyperfleetv1alpha1.ComponentConditions{
+				componentEntry("api", healthy),
+				componentEntry("sentinel-clusters", healthy),
+			},
+			collected:  true,
+			wantStatus: metav1.ConditionFalse,
+			wantReason: hyperfleetv1alpha1.ReasonAsExpected,
+		},
+		{
+			name:           "a missing Secret takes precedence over a component's Degraded",
+			components:     []hyperfleetv1alpha1.ComponentConditions{componentEntry("api", stalled)},
+			collected:      true,
+			missingSecrets: []string{testDBSecretName},
+			wantStatus:     metav1.ConditionTrue,
+			wantReason:     hyperfleetv1alpha1.ReasonReferencedSecretMissing,
+		},
+		{
+			name:         "a reconcile error takes precedence over a component's Degraded",
+			components:   []hyperfleetv1alpha1.ComponentConditions{componentEntry("api", stalled)},
+			collected:    true,
+			reconcileErr: errors.New("apply failed"),
+			wantStatus:   metav1.ConditionTrue,
+			wantReason:   hyperfleetv1alpha1.ReasonReconcileError,
+		},
+		{
+			// Partial reports from an aborted reconcile are not trusted.
+			name:       "a component's Degraded is ignored when components were not collected",
+			components: []hyperfleetv1alpha1.ComponentConditions{componentEntry("api", stalled)},
+			collected:  false,
+			wantStatus: metav1.ConditionFalse,
+			wantReason: hyperfleetv1alpha1.ReasonAsExpected,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+
+			cr := &hyperfleetv1alpha1.HyperFleetConfig{}
+			cr.Generation = 1
+			aggregateStatus(cr, tt.components, tt.collected, tt.missingSecrets, tt.reconcileErr)
+
+			degraded := conditionByType(cr, hyperfleetv1alpha1.ConditionDegraded)
+			g.Expect(degraded.Status).To(Equal(tt.wantStatus))
+			g.Expect(degraded.Reason).To(Equal(tt.wantReason))
+		})
+	}
+}
+
+func TestAggregateStatusProgressDeadlineExceededBubblesUpToProgressing(t *testing.T) {
+	g := NewWithT(t)
+
+	cr := &hyperfleetv1alpha1.HyperFleetConfig{}
+	cr.Generation = 1
+	stuck := condition(hyperfleetv1alpha1.ConditionProgressing, metav1.ConditionFalse, hyperfleetv1alpha1.ReasonProgressDeadlineExceeded)
+	stuck.Message = "the API Deployment has exceeded its progress deadline"
+	componentConditions := []hyperfleetv1alpha1.ComponentConditions{
+		componentEntry("sentinel-clusters",
+			condition(hyperfleetv1alpha1.ConditionProgressing, metav1.ConditionFalse, hyperfleetv1alpha1.ReasonRolloutComplete)),
+		componentEntry("api", stuck),
+	}
+
+	aggregateStatus(cr, componentConditions, true, nil, nil)
+
+	progressing := conditionByType(cr, hyperfleetv1alpha1.ConditionProgressing)
+	g.Expect(progressing.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(progressing.Reason).To(Equal(hyperfleetv1alpha1.ReasonProgressDeadlineExceeded))
+	g.Expect(progressing.Message).To(Equal(stuck.Message))
+}
+
+func TestAggregateStatusActiveRolloutTakesPrecedenceOverStuckRollout(t *testing.T) {
+	g := NewWithT(t)
+
+	cr := &hyperfleetv1alpha1.HyperFleetConfig{}
+	cr.Generation = 1
+	componentConditions := []hyperfleetv1alpha1.ComponentConditions{
+		componentEntry("api",
+			condition(hyperfleetv1alpha1.ConditionProgressing, metav1.ConditionFalse, hyperfleetv1alpha1.ReasonProgressDeadlineExceeded)),
+		componentEntry("sentinel-clusters",
+			condition(hyperfleetv1alpha1.ConditionProgressing, metav1.ConditionTrue, hyperfleetv1alpha1.ReasonRolloutInProgress)),
+	}
+
+	aggregateStatus(cr, componentConditions, true, nil, nil)
+
+	g.Expect(conditionByType(cr, hyperfleetv1alpha1.ConditionProgressing).Status).To(Equal(metav1.ConditionTrue))
+}
+
+func TestAggregateStatusComponentDegradedPublishedInPerComponentStatus(t *testing.T) {
+	g := NewWithT(t)
+
+	cr := &hyperfleetv1alpha1.HyperFleetConfig{}
+	cr.Generation = 1
+	componentConditions := []hyperfleetv1alpha1.ComponentConditions{
+		componentEntry("api",
+			condition(hyperfleetv1alpha1.ConditionAvailable, metav1.ConditionFalse, hyperfleetv1alpha1.ReasonDeploymentUnavailable),
+			condition(hyperfleetv1alpha1.ConditionDegraded, metav1.ConditionTrue, hyperfleetv1alpha1.ReasonProgressDeadlineExceeded)),
+	}
+
+	aggregateStatus(cr, componentConditions, true, nil, nil)
+
+	apiDegraded := componentConditionByType(cr, "api", hyperfleetv1alpha1.ConditionDegraded)
+	g.Expect(apiDegraded.Status).To(Equal(metav1.ConditionTrue))
+	g.Expect(apiDegraded.Reason).To(Equal(hyperfleetv1alpha1.ReasonProgressDeadlineExceeded))
+}
