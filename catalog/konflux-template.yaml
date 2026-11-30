@@ -1,5 +1,4 @@
 # Catalog template, rendered before the image build (never inside catalog.Dockerfile):
-#   - Konflux: the run-opm-command task in .tekton/hyperfleet-operator-catalog-push.yaml
 #   - Local:   make catalog-render (swaps the olm.bundle image for BUNDLE_IMG)
 # The olm.bundle image below is updated by Konflux build-nudges, do not edit it by hand.
 schema: olm.template.basic

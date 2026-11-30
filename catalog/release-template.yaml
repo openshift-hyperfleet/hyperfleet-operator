@@ -1,0 +1,23 @@
+# release-template.yaml
+#
+# The decalartive definition of the upgrade path for the hyperfleet-operator
+# The first release will only contain stable-v1 and the first bundle version hyperfleet-operator.v1.0.0
+# When testing rcs, temporarily add another entry for the rc and add and additional bundle
+# Uncomment the block below and replace the TODO-* with:
+# TODO-CHANNEL -> stable-v1
+# TODO-VERSION -> hyperfleet-operator.v1.0.0
+# TODO-BUNDLE-DIGEST -> bundle-digest for v1.0.0
+#
+# schema: olm.template.basic
+# entries:
+#   - schema: olm.package
+#     name: hyperfleet-operator
+#     defaultChannel: TODO-CHANNEL
+#     description: "HyperFleet Operator"
+#   - schema: olm.channel
+#     name: TODO-CHANNEL
+#     package: hyperfleet-operator
+#     entries:
+#       - name: TODO-VERSION
+#   - schema: olm.bundle
+#     image: quay.io/redhat-services-prod/hyperfleet-tenant/hyperfleet/hyperfleet-operator-bundle@sha256:TODO-BUNDLE-DIGEST
