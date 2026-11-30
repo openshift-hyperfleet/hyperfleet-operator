@@ -1,15 +1,19 @@
 # release-template.yaml
 #
-# This template file is used as input for the run-opm-command in .tekton/hyperfleet-operator-fbc.yaml
+# This template file is used as input for the run-opm-command in .tekton/hyperfleet-operator-fbc-tag.yaml
+# when a catalog-v* tag is pushed.
 # The declarative definition of the upgrade path for the hyperfleet-operator.
 #
-# To add the first stable release, uncomment the block below and replace the TODO-* with:
+# For the first release:
+# To test the first rc release, uncomment the block below and replace the TODO-* with:
+#   TODO-CHANNEL      -> stable-v1
+#   TODO-VERSION      -> hyperfleet-operator.v1.0.0-rc1
+#   TODO-BUNDLE-DIGEST -> bundle-digest for v1.0.0-rc1
+#
+# Once the rc is verified create the official fbc, remove the rc fields and replace the TODO-* with:
 #   TODO-CHANNEL      -> stable-v1
 #   TODO-VERSION      -> hyperfleet-operator.v1.0.0
 #   TODO-BUNDLE-DIGEST -> bundle-digest for v1.0.0
-#
-# To test an RC, duplicate the channel and bundle entries for the RC version
-# alongside the stable entry.
 #
 # schema: olm.template.basic
 # entries:
