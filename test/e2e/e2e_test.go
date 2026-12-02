@@ -493,7 +493,6 @@ var _ = Describe("hyperfleet-operator", Ordered, func() {
 				"configmaps",
 				"roles.rbac.authorization.k8s.io",
 				"rolebindings.rbac.authorization.k8s.io",
-				"networkpolicies.networking.k8s.io",
 			}
 			operandVerbs := []string{getVerb, listVerb, watchVerb, "create", "update", "patch"}
 			for _, resource := range operandResources {

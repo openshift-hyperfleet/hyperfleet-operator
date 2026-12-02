@@ -81,12 +81,7 @@ type HyperFleetConfigReconciler struct {
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch,namespace=hyperfleet-system
 // +kubebuilder:rbac:groups="",resources=services;serviceaccounts;configmaps,verbs=get;list;watch;create;update;patch,namespace=hyperfleet-system
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings,verbs=get;list;watch;create;update;patch,namespace=hyperfleet-system
-// The Sentinel component renders one deny-all-ingress NetworkPolicy per
-// resource type so its operand workload accepts no inbound traffic. The
-// operator server-side-applies it (create/update/patch) and watches it through
-// Owns() (get;list;watch), so no delete verb is needed: the object carries the
-// HyperFleetConfig owner reference and is removed by garbage collection.
-// +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch,namespace=hyperfleet-system
+// +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete,namespace=hyperfleet-system
 // Secrets are referenced (not owned): the operator reads partner-provided
 // database/TLS Secrets to compute the config-rollout hash and watches them
 // so a rotation re-triggers reconcile. get;list;watch only — the operator never
