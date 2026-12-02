@@ -1,0 +1,313 @@
+// Copyright 2026. Licensed under the Apache License, Version 2.0.
+
+package upgrade
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	operatorsv1alpha1 "github.com/operator-framework/api/pkg/operators/v1alpha1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/watch"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	kubefake "k8s.io/client-go/kubernetes/fake"
+	clienttesting "k8s.io/client-go/testing"
+)
+
+const testRegistrationList = "ManagementClusterRegistrationList"
+
+func testCRDVersion(name string, served, storage bool) map[string]any {
+	return map[string]any{fieldName: name, "served": served, "storage": storage}
+}
+
+func testCRD(name string, uid types.UID) *unstructured.Unstructured {
+	crd := object(crdResource.GroupVersion().String(), crdKind, name, "", map[string]any{
+		"versions": []any{testCRDVersion(hfcResource.Version, true, true)}})
+	crd.SetUID(uid)
+	crd.SetResourceVersion("21")
+	return crd
+}
+
+func TestCleanupListsRegistrationsThroughServedVersion(t *testing.T) {
+	crd := testCRD(registrationCRD, "original")
+	crd.Object[fieldSpec].(map[string]any)["versions"] = []any{
+		testCRDVersion("v1alpha1", false, false),
+		testCRDVersion("v1beta1", true, true),
+	}
+	regs := crdInstances[registrationCRD]
+	beta := regs
+	beta.Version = "v1beta1"
+	reg := object(beta.GroupVersion().String(), "ManagementClusterRegistration", "keep-me", "", nil)
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{regs: testRegistrationList, beta: testRegistrationList}, crd, reg)
+	h := fakeHarness(t)
+	h.clients.dynamic = client
+	h.state.CRDs = map[string]crdReceipt{registrationCRD: {UID: crd.GetUID()}}
+	err := h.cleanupCRD(t.Context(), registrationCRD)
+	if err == nil || !strings.Contains(err.Error(), "remaining instances") {
+		t.Fatalf("expected the registration in the served version to block cleanup: %v", err)
+	}
+	assertNoDeletes(t, h)
+}
+
+func TestCleanupKeepsInFlightPlanUntilLateObjectsAreRecorded(t *testing.T) {
+	h, plan := csvApprovalHarness(t)
+	ctx := t.Context()
+	dyn := h.clients.dynamic.(*dynamicfake.FakeDynamicClient)
+	if _, err := h.approve(ctx, h.pair.To, ""); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := h.resource(planResource).Get(ctx, plan.GetName(), metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.config.Timeout = 30 * time.Millisecond
+	if err = h.cleanup(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("cleanup must retain the active plan while its objects are absent: %v", err)
+	}
+	assertNoDeletes(t, h)
+	h.state = savedReceipt(t, h)
+	h.config.Timeout = time.Second
+	crd := testCRD(hfcCRD, "late-crd")
+	csv := object(olmAPIVersion, csvKind, h.state.CSVs[0], testNamespace, nil)
+	csv.SetUID("created-csv-uid")
+	csv.SetResourceVersion("11")
+	replayCSVCreation(t, h, watch.Event{Type: watch.Added, Object: csv})
+	dyn.PrependWatchReactor(crdResource.Resource, func(clienttesting.Action) (bool, watch.Interface, error) {
+		stream := watch.NewRaceFreeFake()
+		stream.Add(crd)
+		return true, stream, nil
+	})
+	// Let OLM finish immediately *after* cleanup's first absent CRD read.
+	arrived := false
+	dyn.PrependReactor("get", crdResource.Resource, func(clienttesting.Action) (bool, runtime.Object, error) {
+		if arrived {
+			return false, nil, nil
+		}
+		arrived = true
+		commitCSVApproval(t, h, plan)
+		if err := dyn.Tracker().Create(crdResource, crd, ""); err != nil {
+			t.Fatal(err)
+		}
+		return true, nil, apierrors.NewNotFound(crdResource.GroupResource(), hfcCRD)
+	})
+	dyn.PrependReactor(testDeleteVerb, "*", func(clienttesting.Action) (bool, runtime.Object, error) {
+		state := savedReceipt(t, h)
+		if state.CRDs[hfcCRD].UID != crd.GetUID() || state.CSVUIDs[csv.GetName()] != csv.GetUID() {
+			t.Fatal("cleanup deleted OLM evidence before saving both original UIDs")
+		}
+		return false, nil, nil
+	})
+	if err = h.cleanup(ctx); err != nil || !savedReceipt(t, h).Cleaned {
+		t.Fatal("cleanup did not recover the late resources on retry", err)
+	}
+}
+
+func TestPrepareRejectsTargetOnlyPreexistingCRD(t *testing.T) {
+	h := fakeHarness(t, testCRD(registrationCRD, "foreign"))
+	h.pair = testPair(t)
+	setOwnedCRDs(&h.pair.To, registrationCRD, hfcCRD)
+	kube := h.clients.kube.(*kubefake.Clientset)
+	leases := kube.CoordinationV1().Leases(systemNamespace)
+	if err := leases.Delete(t.Context(), lockName, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	kube.ClearActions()
+	if err := h.prepare(t.Context(), nil); err == nil || !strings.Contains(err.Error(), registrationCRD) {
+		t.Fatal("expected preflight to reject the target-only CRD", err)
+	}
+	for _, action := range kube.Actions() {
+		if action.Matches("create", testNamespaceResource) {
+			t.Fatal("preflight created a namespace")
+		}
+	}
+	assertNoDeletes(t, h)
+}
+
+func TestUpgradeRetainsOriginalSingletonWithTwoOwnedCRDs(t *testing.T) {
+	h, _ := healthyAPIHarness(t)
+	setOwnedCRDs(&h.pair.To, hfcCRD, registrationCRD)
+	if _, err := h.healthy(t.Context(), h.pair.To, h.config.Scenario.To); err != nil {
+		t.Fatal("original singleton failed target convergence", err)
+	}
+	configs := h.clients.dynamic.Resource(hfcResource)
+	cr, err := configs.Get(t.Context(), hfcName, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cr.SetUID("replacement-singleton")
+	if _, err = configs.Update(t.Context(), cr, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = h.healthy(t.Context(), h.pair.To, h.config.Scenario.To); err == nil ||
+		!strings.Contains(err.Error(), "HyperFleetConfig was replaced") {
+		t.Fatal("target convergence accepted a replacement singleton", err)
+	}
+}
+
+// Model an established single-CRD baseline followed by approval of a two-CRD
+// target. OLM can create the new CRD before it creates the target CSV.
+func TestUpgradeRecoversTargetOnlyCRDBeforeCSVInstallation(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		status   operatorsv1alpha1.StepStatus
+		replaced bool
+		wantErr  bool
+	}{
+		{"created", operatorsv1alpha1.StepStatusCreated, false, false},
+		{"waiting for API", operatorsv1alpha1.StepStatusWaitingForAPI, false, false},
+		{"OLM found existing CRD", operatorsv1alpha1.StepStatusPresent, false, true},
+		{"replaced before capture", operatorsv1alpha1.StepStatusCreated, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) { checkInterruptedCRDInstall(t, tc.status, tc.replaced, tc.wantErr) })
+	}
+}
+
+func checkInterruptedCRDInstall(t *testing.T, stepStatus operatorsv1alpha1.StepStatus, replaced, wantErr bool) {
+	t.Helper()
+	h, plan := csvApprovalHarness(t)
+	setOwnedCRDs(&h.pair.To, registrationCRD, hfcCRD)
+	ctx := t.Context()
+	dyn := h.clients.dynamic.(*dynamicfake.FakeDynamicClient)
+	baseline := testCRD(hfcCRD, "baseline-crd-uid")
+	if _, err := dyn.Resource(crdResource).Create(ctx, baseline, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	h.state.CRDs = map[string]crdReceipt{hfcCRD: {UID: baseline.GetUID(), CSV: h.pair.From.CSV.Name}}
+	config := object(hfcResource.GroupVersion().String(), "HyperFleetConfig", hfcName, "", nil)
+	config.SetUID("singleton-uid")
+	if _, err := dyn.Resource(hfcResource).Create(ctx, config, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	h.state.HFCUID = config.GetUID()
+	status := plan.Object["status"].(map[string]any)
+	registrationStep := testPlanStep(crdKind, registrationCRD, crdResource.Group, testNamespace)
+	status["plan"] = append(status["plan"].([]any), registrationStep)
+	if _, err := h.resource(planResource).Update(ctx, plan, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.approve(ctx, h.pair.To, "initial-plan"); err != nil {
+		t.Fatal(err)
+	}
+	state := savedReceipt(t, h)
+	newCRD := state.CRDs[registrationCRD]
+	if newCRD.CSV != h.pair.To.CSV.Name || newCRD.ResourceVersion != "20" || newCRD.UID != "" ||
+		state.CRDs[hfcCRD].UID != baseline.GetUID() || state.CRDs[hfcCRD].CSV != h.pair.From.CSV.Name {
+		t.Fatal("target approval did not preserve baseline identity and checkpoint the new CRD", state.CRDs)
+	}
+	plan, err := h.resource(planResource).Get(ctx, plan.GetName(), metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status = plan.Object["status"].(map[string]any)
+	// OLM stopped partway through this plan, before creating its CSV.
+	status[fieldPhase] = phaseFailed
+	status["plan"].([]any)[2].(map[string]any)["status"] = string(stepStatus)
+	if _, err = h.resource(planResource).Update(ctx, plan, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	created := testCRD(registrationCRD, "registration-crd-uid")
+	if _, err = dyn.Resource(crdResource).Create(ctx, created, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if replaced {
+		replacement := testCRD(registrationCRD, "replacement-uid")
+		if _, err = dyn.Resource(crdResource).Update(ctx, replacement, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dyn.PrependWatchReactor(crdResource.Resource, func(a clienttesting.Action) (bool, watch.Interface, error) {
+		w := a.(clienttesting.WatchAction).GetWatchRestrictions()
+		if a.GetNamespace() != "" || w.ResourceVersion != "20" || w.Fields.String() != "metadata.name="+registrationCRD {
+			return true, nil, errors.New("incorrect cluster CRD checkpoint")
+		}
+		stream := watch.NewRaceFreeFake()
+		stream.Add(created)
+		return true, stream, nil
+	})
+	current, err := dyn.Resource(hfcResource).Get(ctx, hfcName, metav1.GetOptions{})
+	if err != nil || current.GetUID() != state.HFCUID {
+		t.Fatal("target approval lost the original singleton", err)
+	}
+	// Resume entirely from disk, as the Prow post step would.
+	h.state, h.pair, h.subscriptionUID = state, releasePair{}, ""
+	err = h.cleanup(ctx)
+	if wantErr {
+		if err == nil || savedReceipt(t, h).CRDs[registrationCRD].UID != "" {
+			t.Fatal("cleanup adopted an unproven CRD")
+		}
+		if _, err = dyn.Resource(crdResource).Get(ctx, registrationCRD, metav1.GetOptions{}); err != nil {
+			t.Fatal("unproven CRD was deleted", err)
+		}
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := savedReceipt(t, h); !s.Cleaned || s.CRDs[registrationCRD].UID != created.GetUID() {
+		t.Fatal("cleanup did not persist the recovered registration CRD identity")
+	}
+	for _, name := range []string{hfcCRD, registrationCRD} {
+		if _, err = dyn.Resource(crdResource).Get(ctx, name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+			t.Fatalf("CRD %s survived cleanup: %v", name, err)
+		}
+	}
+	assertDeletesCarryUIDPreconditions(t, h)
+}
+
+func TestCleanupPreservesRegistration(t *testing.T) {
+	for _, mode := range []string{"changed CRD UID", "remaining registration", "list unavailable", "unknown CRD"} {
+		t.Run(mode, func(t *testing.T) {
+			crd := testCRD(registrationCRD, "original")
+			h := fakeHarness(t, crd)
+			h.state.CRDs = map[string]crdReceipt{registrationCRD: {UID: crd.GetUID()}}
+			dyn := h.clients.dynamic.(*dynamicfake.FakeDynamicClient)
+			instance := crdInstances[registrationCRD]
+			switch mode {
+			case "changed CRD UID":
+				h.state.CRDs[registrationCRD] = crdReceipt{UID: "different-uid"}
+			case "remaining registration":
+				reg := object(instance.GroupVersion().String(), "ManagementClusterRegistration", "keep-me", "", nil)
+				if _, err := dyn.Resource(instance).Create(t.Context(), reg, metav1.CreateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			case "list unavailable":
+				dyn.PrependReactor("list", instance.Resource, func(clienttesting.Action) (bool, runtime.Object, error) {
+					return true, nil, apierrors.NewNotFound(instance.GroupResource(), "")
+				})
+			case "unknown CRD":
+				h.state.CRDs["unknown.example.org"] = crdReceipt{UID: "foreign"}
+			}
+			if err := h.cleanup(t.Context()); err == nil || h.state.Cleaned {
+				t.Fatal("cleanup accepted unsafe deletion")
+			}
+			assertNoDeletes(t, h)
+		})
+	}
+}
+
+func TestLegacyReceiptLimitsCleanupToRecordedHFCDefinition(t *testing.T) {
+	for _, uid := range []types.UID{"legacy", ""} {
+		h := fakeHarness(t, testCRD(hfcCRD, "legacy"), testCRD(registrationCRD, "foreign"))
+		h.state.Approved, h.state.CRDUID = true, uid
+		err := h.cleanup(t.Context())
+		if (err == nil) != (uid != "") {
+			t.Fatalf("legacy receipt UID %q: %v", uid, err)
+		}
+		if uid == "" {
+			assertNoDeletes(t, h)
+		}
+		crds := h.clients.dynamic.Resource(crdResource)
+		if _, err = crds.Get(t.Context(), registrationCRD, metav1.GetOptions{}); err != nil {
+			t.Fatal("legacy cleanup removed the registration CRD", err)
+		}
+	}
+}

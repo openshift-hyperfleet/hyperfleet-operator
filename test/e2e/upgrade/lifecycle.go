@@ -9,9 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 
+	operatorsv1alpha1 "github.com/operator-framework/api/pkg/operators/v1alpha1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -36,7 +39,8 @@ type receipt struct {
 	LeaseUID         types.UID              `json:"leaseUID,omitempty"`
 	LeasePending     bool                   `json:"leasePending,omitempty"`
 	HFCUID           types.UID              `json:"hfcUID,omitempty"`
-	CRDUID           types.UID              `json:"crdUID,omitempty"`
+	CRDUID           types.UID              `json:"crdUID,omitempty"` // Older, single-CRD receipts.
+	CRDs             map[string]crdReceipt  `json:"crds,omitempty"`
 	CSVs             []string               `json:"csvs"`
 	CSVUIDs          map[string]types.UID   `json:"csvUIDs,omitempty"`
 	CSVApprovals     map[string]csvApproval `json:"csvApprovals,omitempty"`
@@ -132,12 +136,16 @@ func (h *harness) prepare(ctx context.Context, fixtures []unstructured.Unstructu
 	}
 	// Fresh installation is intentional. A pre-existing CRD might belong to an
 	// existing release even if its singleton has not yet been created.
-	if _, err = h.clients.dynamic.Resource(crdResource).Get(ctx, hfcCRD,
-		metav1.GetOptions{}); !apierrors.IsNotFound(err) {
-		if err != nil {
+	names := slices.Concat(h.pair.From.ownedCRDs(), h.pair.To.ownedCRDs())
+	slices.Sort(names)
+	for _, name := range slices.Compact(names) {
+		_, err = h.clients.dynamic.Resource(crdResource).Get(ctx, name, metav1.GetOptions{})
+		if err == nil {
+			return fmt.Errorf("target already contains %s; an isolated clean target is required", name)
+		}
+		if !apierrors.IsNotFound(err) {
 			return err
 		}
-		return fmt.Errorf("target already contains %s; an isolated clean target is required", hfcCRD)
 	}
 	subs, err := h.clients.dynamic.Resource(subResource).List(ctx, metav1.ListOptions{})
 	if err != nil {
@@ -334,24 +342,16 @@ func (h *harness) cleanupInstallation(ctx context.Context) (result error) {
 	if err = h.cleanupHFC(ctx); err != nil {
 		return err
 	}
+	if h.state.CRDs == nil && (h.state.Approved || h.state.CRDUID != "") {
+		h.state.CRDs = map[string]crdReceipt{hfcCRD: {UID: h.state.CRDUID}}
+	}
 	if err = h.cleanupOLM(ctx); err != nil {
 		return err
 	}
-	// Capture a partially installed CRD after stopping its installation. It may
-	// have appeared even when waiting for the initial CSV failed.
-	if h.state.Approved && h.state.CRDUID == "" {
-		crd, readErr := h.clients.dynamic.Resource(crdResource).Get(ctx, hfcCRD, metav1.GetOptions{})
-		if readErr == nil {
-			h.state.CRDUID = crd.GetUID()
-			if err = h.saveState(); err != nil {
-				return err
-			}
-		} else if !apierrors.IsNotFound(readErr) {
-			return readErr
+	for _, name := range slices.Sorted(maps.Keys(h.state.CRDs)) {
+		if err = h.cleanupCRD(ctx, name); err != nil {
+			return err
 		}
-	}
-	if err = h.cleanupCRD(ctx); err != nil {
-		return err
 	}
 	err = h.clients.kube.CoreV1().Namespaces().Delete(ctx, h.state.Namespace, uidDelete(h.state.NamespaceUID))
 	if ignoreNotFound(err) != nil {
@@ -418,9 +418,7 @@ func (h *harness) cleanupOLM(ctx context.Context) error {
 	} else if !apierrors.IsNotFound(err) {
 		return err
 	}
-	// Recover before deleting the Subscription or its plans: garbage collection
-	// could otherwise erase the evidence needed to identify an unrecorded CSV.
-	if err = h.recoverCSVUIDs(ctx); err != nil {
+	if err = h.settleInstallPlans(ctx); err != nil {
 		return err
 	}
 	if subPresent {
@@ -429,8 +427,7 @@ func (h *harness) cleanupOLM(ctx context.Context) error {
 			return err
 		}
 	}
-	// An approved InstallPlan can continue installing after its Subscription is
-	// deleted. Cancel owned plans before deleting CSVs or capturing a partial CRD.
+	// Remove the remaining owned plans before deleting their CSVs.
 	if err = h.cleanupPlans(ctx); err != nil {
 		return err
 	}
@@ -463,6 +460,56 @@ func (h *harness) cleanupOLM(ctx context.Context) error {
 	return nil
 }
 
+func (h *harness) settleInstallPlans(ctx context.Context) error {
+	return h.poll(ctx, "settle InstallPlans before cleanup", func(ctx context.Context) (bool, error) {
+		var plans []*operatorsv1alpha1.InstallPlan
+		settled := true
+		for _, csv := range slices.Sorted(maps.Keys(h.state.CSVApprovals)) {
+			plan, err := h.recordedPlan(ctx, csv)
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			if err != nil {
+				return false, err
+			}
+			plans = append(plans, plan)
+			if plan.Spec.Approved && plan.Status.Phase != operatorsv1alpha1.InstallPlanPhaseComplete &&
+				plan.Status.Phase != operatorsv1alpha1.InstallPlanPhaseFailed {
+				settled = false
+			}
+		}
+		// Read objects after the plan state. An absent object is conclusive only
+		// after OLM finishes. Persist UIDs on earlier polls while history is fresh.
+		if err := h.recoverCSVUIDs(ctx); err != nil {
+			return false, err
+		}
+		for _, name := range slices.Sorted(maps.Keys(h.state.CRDs)) {
+			if err := h.identifyCRD(ctx, name, true); err != nil {
+				return false, err
+			}
+		}
+		if !settled {
+			return false, nil
+		}
+		for _, plan := range plans {
+			// Fence a late approval or phase transition between our read and delete.
+			if plan.ResourceVersion == "" || plan.ResourceVersion == "0" {
+				return false, fmt.Errorf("cannot remove InstallPlan %s without its resourceVersion", plan.Name)
+			}
+			options := uidDelete(plan.UID)
+			options.Preconditions.ResourceVersion = &plan.ResourceVersion
+			err := h.resource(planResource).Delete(ctx, plan.Name, options)
+			if apierrors.IsConflict(err) {
+				return false, nil
+			}
+			if ignoreNotFound(err) != nil {
+				return false, err
+			}
+		}
+		return true, nil
+	})
+}
+
 func (h *harness) cleanupPlans(ctx context.Context) error {
 	if h.state.SubscriptionUID == "" {
 		return nil
@@ -488,24 +535,6 @@ func (h *harness) cleanupPlans(ctx context.Context) error {
 		}
 	}
 	return nil
-}
-
-func (h *harness) cleanupCRD(ctx context.Context) error {
-	if h.state.CRDUID == "" {
-		return nil
-	}
-	instances, err := h.clients.dynamic.Resource(hfcResource).List(ctx, metav1.ListOptions{})
-	if err != nil && !apierrors.IsNotFound(err) {
-		return err
-	}
-	if instances != nil && len(instances.Items) != 0 {
-		return fmt.Errorf("refusing to delete CRD with remaining HyperFleetConfigs")
-	}
-	err = h.clients.dynamic.Resource(crdResource).Delete(ctx, hfcCRD, uidDelete(h.state.CRDUID))
-	if ignoreNotFound(err) != nil {
-		return err
-	}
-	return h.waitGone(ctx, crdResource, "", hfcCRD)
 }
 
 func (h *harness) waitGone(ctx context.Context, gvr schema.GroupVersionResource, namespace, name string) error {
@@ -541,7 +570,7 @@ func Cleanup(ctx context.Context, kubeconfig, artifactDir string) error {
 	if state.ClusterUID == "" {
 		if state.LeaseUID != "" || state.LeasePending || state.NamespaceUID != "" || state.NamespacePending ||
 			state.Approved || state.HFCUID != "" || state.CRDUID != "" || state.SubscriptionUID != "" ||
-			state.CatalogUID != "" || len(state.CSVUIDs) != 0 || len(state.CSVApprovals) != 0 ||
+			state.CatalogUID != "" || len(state.CRDs) != 0 || len(state.CSVUIDs) != 0 || len(state.CSVApprovals) != 0 ||
 			state.ProbeID != "" || state.ProbePending {
 			return fmt.Errorf("invalid cleanup receipt: resources recorded without cluster identity")
 		}

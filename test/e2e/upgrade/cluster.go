@@ -30,7 +30,11 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 )
 
-const hfcCRD = "hyperfleetconfigs.hyperfleet.redhat.com"
+const (
+	hfcCRD          = "hyperfleetconfigs.hyperfleet.redhat.com"
+	registrationCRD = "managementclusterregistrations.hyperfleet.redhat.com"
+	crdKind         = "CustomResourceDefinition"
+)
 
 var (
 	hfcResource = schema.GroupVersionResource{Group: "hyperfleet.redhat.com", Version: "v1alpha1",
@@ -219,13 +223,29 @@ func (h *harness) createOLMResource(ctx context.Context, gvr schema.GroupVersion
 
 // planForApproval validates the exact plan referred to by our Subscription. A
 // broad list-and-approve can accidentally approve the pending N plan at baseline.
-func planForApproval(plan *unstructured.Unstructured, subUID types.UID, csv, namespace string) error {
+func planForApproval(plan *unstructured.Unstructured, subUID types.UID, r release, namespace string) error {
 	typed, err := fromUnstructured[operatorsv1alpha1.InstallPlan](plan)
 	if err != nil {
 		return fmt.Errorf("malformed InstallPlan")
 	}
-	if err = planSelectsCSV(&typed, subUID, csv, namespace); err != nil {
+	if err = planSelectsCSV(&typed, subUID, r.CSV.Name, namespace); err != nil {
 		return err
+	}
+	var crdSteps []string
+	for _, step := range typed.Status.Plan {
+		resource := step.Resource
+		if resource.Kind != crdKind {
+			continue
+		}
+		if resource.Group != crdResource.Group || resource.CatalogSource != catalogName ||
+			resource.CatalogSourceNamespace != namespace {
+			return fmt.Errorf("unexpected CRD step %s in InstallPlan for %s", resource.Name, r.CSV.Name)
+		}
+		crdSteps = append(crdSteps, resource.Name)
+	}
+	slices.Sort(crdSteps)
+	if owned := r.ownedCRDs(); !slices.Equal(crdSteps, owned) {
+		return fmt.Errorf("InstallPlan CRD steps %v differ from owned CRDs %v for %s", crdSteps, owned, r.CSV.Name)
 	}
 	if typed.Spec.Approved || typed.Spec.Approval != operatorsv1alpha1.ApprovalManual ||
 		typed.Status.Phase != operatorsv1alpha1.InstallPlanPhaseRequiresApproval {
@@ -296,7 +316,7 @@ func (h *harness) approve(ctx context.Context, r release, previousPlan string) (
 		if phase == "" || phase == "Planning" {
 			return false, nil
 		}
-		if err = planForApproval(plan, h.subscriptionUID, r.CSV.Name, h.config.Namespace); err != nil {
+		if err = planForApproval(plan, h.subscriptionUID, r, h.config.Namespace); err != nil {
 			return false, err
 		}
 		// JSON Patch tests protect against both replacement and concurrent edits.
@@ -305,9 +325,8 @@ func (h *harness) approve(ctx context.Context, r release, previousPlan string) (
 			{"op": "test", fieldPath: "/metadata/resourceVersion", fieldValue: plan.GetResourceVersion()},
 			{"op": "replace", fieldPath: "/spec/approved", fieldValue: true},
 		})
-		// Save the exact plan and an absent-CSV checkpoint before a response
-		// can be lost. Recovery must not infer CSV ownership from its name alone.
-		if err = h.recordCSVApproval(ctx, plan, r.CSV.Name); err != nil {
+		// Record absence checkpoints before approving creation of the CSV and any new CRDs.
+		if err = h.recordApproval(ctx, plan, r); err != nil {
 			return false, err
 		}
 		_, err = h.resource(planResource).Patch(ctx, name, types.JSONPatchType, patch, metav1.PatchOptions{})
@@ -355,22 +374,25 @@ func (h *harness) waitInstalled(ctx context.Context, r release, planName string)
 		}
 		phase := stringField(plan, "status", fieldPhase)
 		csv, err := h.resource(csvResource).Get(ctx, r.CSV.Name, metav1.GetOptions{})
-		if apierrors.IsNotFound(err) {
-			if phase == phaseFailed {
-				return false, fmt.Errorf("InstallPlan %s failed", planName)
+		missingCSV := apierrors.IsNotFound(err)
+		if err != nil && !missingCSV {
+			return false, err
+		}
+		if !missingCSV {
+			if err = h.recordCSVUID(csv); err != nil {
+				return false, err
 			}
-			return false, nil
-		}
-		if err != nil {
-			return false, err
-		}
-		if err = h.recordCSVUID(csv); err != nil {
-			return false, err
 		}
 		if phase == phaseFailed {
 			return false, fmt.Errorf("InstallPlan %s failed", planName)
 		}
-		if phase != "Complete" {
+		// Capture creation history while it is fresh, even if OLM is still installing the CSV.
+		for _, name := range r.ownedCRDs() {
+			if err = h.identifyCRD(ctx, name, phase != "Complete"); err != nil {
+				return false, err
+			}
+		}
+		if missingCSV || phase != "Complete" {
 			return false, nil
 		}
 		if stringField(csv, "status", fieldPhase) == phaseFailed {
@@ -414,12 +436,7 @@ func (h *harness) waitInstalled(ctx context.Context, r release, planName string)
 				return false, nil
 			}
 		}
-		crd, err := h.clients.dynamic.Resource(crdResource).Get(ctx, hfcCRD, metav1.GetOptions{})
-		if err != nil {
-			return false, err
-		}
-		h.state.CRDUID = crd.GetUID()
-		return true, h.saveState()
+		return true, nil
 	})
 }
 
@@ -456,6 +473,9 @@ func validateInstalledCSV(csv *unstructured.Unstructured, r release) error {
 	actual := release{CSV: installed, Images: map[string]string{}}
 	if err = actual.validate(); err != nil {
 		return err
+	}
+	if !slices.Equal(actual.ownedCRDs(), r.ownedCRDs()) {
+		return fmt.Errorf("installed owned CRDs differ from immutable bundle")
 	}
 	if !maps.Equal(actual.Images, r.Images) {
 		return fmt.Errorf("installed relatedImages differ from immutable bundle")

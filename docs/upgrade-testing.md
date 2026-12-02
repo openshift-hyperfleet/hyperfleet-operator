@@ -35,7 +35,11 @@ Before running, qualify these inputs together:
   `skipRange` covering either selected version. Historical ranges excluding
   both versions are allowed; malformed ranges fail preflight. The Subscription
   starts at N−1's CSV and then upgrades to N through that same catalog and channel.
-- **Install mode:** Both bundles support `AllNamespaces` and own only the HyperFleetConfig CRD.
+- **Install mode:** Both bundles support `AllNamespaces`. Each must own the
+  HyperFleetConfig CRD and may also own ManagementClusterRegistration. An upgrade
+  can introduce the registration CRD. Before manual approval, the resolved
+  InstallPlan must include exactly one CRD step per owned definition from the
+  selected catalog. The installed CSV must also match the pinned bundle's owned CRDs.
 - **Image contract:** CSV related images and `RELATED_IMAGE_*` values agree.
 - **Inventory:** The scenario describes each release's actual components and Deployment/container names.
 - **Status contract:** The scenario declares whether each release publishes `status.components`.
@@ -47,15 +51,17 @@ Before running, qualify these inputs together:
 - **Cluster:** OLM Classic, registry access and sufficient capacity are available on a supported Kubernetes/CPU platform.
 
 Use a freshly allocated, exclusively reserved cluster. Namespace isolation is
-insufficient because `HyperFleetConfig/cluster` and its CRD are cluster-scoped.
-The suite refuses an existing HyperFleetConfig CRD or HyperFleet Subscription,
-creates its own namespace, and takes a fixed Lease in `kube-system`. An existing
-Lease is never stolen based on elapsed time.
+insufficient because both CRDs and their instances are cluster-scoped.
+The suite takes a fixed Lease in `kube-system` and checks the cluster before
+creating its namespace. An existing HyperFleet Subscription or any CRD owned by
+either selected bundle blocks installation. An existing Lease is never stolen
+based on elapsed time.
 
-The kubeconfig needs cluster-admin-equivalent test privileges: read nodes/version;
-manage the run namespace, fixtures, OLM resources, HyperFleetConfig and its CRD;
-create/delete the test Lease; read logs; and port-forward to the API. This is a
-test-runner permission requirement, not a change to operator RBAC.
+The test kubeconfig needs cluster-admin-equivalent privileges. It must manage
+the run namespace, fixtures, OLM resources and HyperFleetConfig, create and
+delete the test Lease, and get, list, watch and delete the supported CRDs. It
+also needs to list their instances, read nodes and the server version, read logs
+and port-forward to the API.
 
 ## Inputs
 
@@ -301,7 +307,7 @@ any local patch when testing an uncommitted checkout, alongside these artifacts.
 Cleanup uses a separate bounded context even when the test fails or is cancelled.
 It confirms deletion of the data probe, deletes the original HFC with background
 propagation and waits for the HFC to disappear, removes the Subscription and its
-InstallPlans before the CSVs, removes the test-introduced CRD, waits for namespace
+InstallPlans before the CSVs, removes the CRDs introduced by the run, waits for namespace
 deletion, and releases the Lease. Background propagation avoids a foreground
 deletion deadlock with published operators that still reconcile a terminating
 HFC and recreate its dependents. HFC disappearance alone does not prove operand
@@ -322,6 +328,23 @@ It then replays the CSV watch from the saved checkpoint and accepts only the
 original `Added` event whose UID matches the current CSV. The recovered UID is
 saved before deleting the Subscription, InstallPlans or CSVs.
 
+Before approving the first release that owns a CRD, the suite records an absence
+checkpoint for that definition. It verifies OLM's creation step and the original UID
+from Kubernetes watch history, and checks that UID again if the next release
+owns the same CRD. This allows OLM to update the HyperFleetConfig schema while
+the upgrade checks continue to require the original `HyperFleetConfig/cluster` UID.
+After an interruption, cleanup keeps the Subscription and a running approved
+InstallPlan while OLM can still create resources. It records available UIDs
+as it waits and checks for both CSVs and CRDs again once the plan has completed
+or failed. If the wait times out, the receipt, Lease and plan remain available
+for a retry. Cleanup can cancel an unapproved plan using its UID and
+resourceVersion, so a concurrent approval causes the plan to be read again.
+Before deleting a CRD, cleanup verifies its UID and lists its instances using
+a version served by that definition. A remaining registration or an unreadable instance
+list stops deletion and leaves the Lease and receipt for investigation.
+Older single-CRD receipts cover only HyperFleetConfig. If its definition still
+exists, cleanup requires its recorded UID.
+
 An approval flag, matching name, or namespace alone never establishes CSV
 ownership. Missing provenance, expired creation history, or a replacement causes
 cleanup to refuse deletion and retain the receipt/Lease for investigation. CSV
@@ -341,7 +364,7 @@ make cleanup-e2e-upgrade \
 
 The receipt binds cleanup to the cluster's `kube-system` UID and the run's
 namespace/Lease/Subscription/HFC/CRD/CSV identities, approval-plan identities and
-CSV creation checkpoints. Preserve it if a process is force-killed.
+CSV and CRD creation checkpoints. Preserve it if a process is force-killed.
 A receipt is saved before platform checks or cluster mutations. An early-failure
 receipt with no cluster identity or pending mutations needs no cluster access to
 clean up. A missing receipt is reported explicitly and cleanup makes no changes;

@@ -25,9 +25,10 @@ func csvApprovalHarness(t *testing.T) (*harness, *unstructured.Unstructured) {
 	plan.SetUID("plan-uid")
 	plan.SetResourceVersion("1")
 	plan.Object[fieldSpec].(map[string]any)["clusterServiceVersionNames"] = []any{pair.To.CSV.Name}
-	step := plan.Object["status"].(map[string]any)["plan"].([]any)[0].(map[string]any)
-	step["resource"].(map[string]any)[fieldName] = pair.To.CSV.Name
-	step["resource"].(map[string]any)[fieldSourceNamespace] = testNamespace
+	plan.Object["status"].(map[string]any)["plan"] = []any{
+		testPlanStep(csvKind, pair.To.CSV.Name, csvResource.Group, testNamespace),
+		testPlanStep(crdKind, hfcCRD, crdResource.Group, testNamespace),
+	}
 	sub := object(olmAPIVersion, subscriptionKind, subscriptionName, testNamespace, map[string]any{
 		fieldName: packageName, fieldChannel: testChannel, fieldSource: catalogName,
 		fieldSourceNamespace: testNamespace, fieldStartingCSV: pair.From.CSV.Name,
@@ -43,6 +44,12 @@ func csvApprovalHarness(t *testing.T) (*harness, *unstructured.Unstructured) {
 	h.pair, h.subscriptionUID, h.state.SubscriptionUID = pair, sub.GetUID(), sub.GetUID()
 	h.state.CatalogUID, h.state.CSVs = catalog.GetUID(), []string{pair.To.CSV.Name}
 	h.config.Channel, h.config.Catalog = testChannel, stringField(catalog, fieldSpec, fieldImage)
+	h.clients.dynamic.(*dynamicfake.FakeDynamicClient).PrependReactor("list", crdResource.Resource,
+		func(clienttesting.Action) (bool, runtime.Object, error) {
+			list := &unstructured.UnstructuredList{}
+			list.SetResourceVersion("20")
+			return true, list, nil
+		})
 	h.clients.dynamic.(*dynamicfake.FakeDynamicClient).PrependReactor("list", csvResource.Resource,
 		func(action clienttesting.Action) (bool, runtime.Object, error) {
 			options := action.(clienttesting.ListActionImpl).GetListOptions()
@@ -62,7 +69,9 @@ func commitCSVApproval(t *testing.T, h *harness, plan *unstructured.Unstructured
 	plan.Object[fieldSpec].(map[string]any)["approved"] = true
 	status := plan.Object["status"].(map[string]any)
 	status[fieldPhase] = string(operatorsv1alpha1.InstallPlanPhaseComplete)
-	status["plan"].([]any)[0].(map[string]any)["status"] = string(operatorsv1alpha1.StepStatusCreated)
+	for _, step := range status["plan"].([]any) {
+		step.(map[string]any)["status"] = string(operatorsv1alpha1.StepStatusCreated)
+	}
 	dyn := h.clients.dynamic.(*dynamicfake.FakeDynamicClient)
 	if err := dyn.Tracker().Update(planResource, plan, testNamespace); err != nil {
 		t.Fatal(err)
@@ -138,12 +147,50 @@ func TestCleanupRecoversCSVAfterCommittedApprovalResponseIsLost(t *testing.T) {
 	assertDeletesCarryUIDPreconditions(t, h)
 }
 
+func TestCleanupCancelsOnlyUnchangedUnapprovedIntent(t *testing.T) {
+	for _, approvalWins := range []bool{false, true} {
+		h, plan := csvApprovalHarness(t)
+		if err := h.recordApproval(t.Context(), plan, h.pair.To); err != nil {
+			t.Fatal(err)
+		}
+		dyn := h.clients.dynamic.(*dynamicfake.FakeDynamicClient)
+		checked := false
+		cancelPlan := func(action clienttesting.Action) (bool, runtime.Object, error) {
+			if checked {
+				return false, nil, nil
+			}
+			checked = true
+			pre := action.(clienttesting.DeleteAction).GetDeleteOptions().Preconditions
+			if pre == nil || pre.UID == nil || *pre.UID != plan.GetUID() ||
+				pre.ResourceVersion == nil || *pre.ResourceVersion != plan.GetResourceVersion() {
+				t.Fatal("unapproved plan deletion did not fence a concurrent approval")
+			}
+			if approvalWins {
+				commitCSVApproval(t, h, plan)
+				return true, nil, apierrors.NewConflict(planResource.GroupResource(), plan.GetName(), errors.New("approved"))
+			}
+			return false, nil, nil
+		}
+		dyn.PrependReactor(testDeleteVerb, planResource.Resource, cancelPlan)
+		csv := object(olmAPIVersion, csvKind, h.pair.To.CSV.Name, testNamespace, nil)
+		csv.SetUID("created-csv-uid")
+		csv.SetResourceVersion("11")
+		replayCSVCreation(t, h, watch.Event{Type: watch.Added, Object: csv})
+		if err := h.cleanup(t.Context()); err != nil || !checked {
+			t.Fatalf("cancel or recover unapproved intent (approval won=%t): %v", approvalWins, err)
+		}
+		if approvalWins && savedReceipt(t, h).CSVUIDs[csv.GetName()] != csv.GetUID() {
+			t.Fatal("cleanup did not recover the committed approval's CSV")
+		}
+	}
+}
+
 func TestCleanupRefusesUnprovenCSVRecovery(t *testing.T) {
 	for _, mode := range []string{"no intent", "missing plan", "replaced plan", "foreign plan owner",
 		"unapproved plan", "preexisting CSV", "wrong catalog", "expired history", "missing creation", "replaced CSV"} {
 		t.Run(mode, func(t *testing.T) {
 			h, plan := csvApprovalHarness(t)
-			if err := h.recordCSVApproval(t.Context(), plan, h.state.CSVs[0]); err != nil {
+			if err := h.recordApproval(t.Context(), plan, h.pair.To); err != nil {
 				t.Fatal(err)
 			}
 			csv := commitCSVApproval(t, h, plan)

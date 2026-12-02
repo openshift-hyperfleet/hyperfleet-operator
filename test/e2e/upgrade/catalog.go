@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/blang/semver/v4"
@@ -205,6 +206,16 @@ func decodeCSV(data []byte) (operatorsv1alpha1.ClusterServiceVersion, error) {
 	return csv, nil
 }
 
+func (r *release) ownedCRDs() []string {
+	owned := r.CSV.Spec.CustomResourceDefinitions.Owned
+	names := make([]string, len(owned))
+	for i, crd := range owned {
+		names[i] = crd.Name
+	}
+	slices.Sort(names)
+	return names
+}
+
 func (r *release) validate() error {
 	allNamespaces := false
 	for _, mode := range r.CSV.Spec.InstallModes {
@@ -215,9 +226,9 @@ func (r *release) validate() error {
 	if !allNamespaces {
 		return fmt.Errorf("CSV must support AllNamespaces for the cluster-scoped singleton")
 	}
-	if len(r.CSV.Spec.CustomResourceDefinitions.Owned) != 1 ||
-		r.CSV.Spec.CustomResourceDefinitions.Owned[0].Name != hfcCRD {
-		return fmt.Errorf("upgrade harness supports bundles owning only %s", hfcCRD)
+	names := r.ownedCRDs()
+	if !slices.Equal(names, []string{hfcCRD}) && !slices.Equal(names, []string{hfcCRD, registrationCRD}) {
+		return fmt.Errorf("unsupported owned CRDs %v: expected %s with optional %s", names, hfcCRD, registrationCRD)
 	}
 	for _, image := range r.CSV.Spec.RelatedImages {
 		if err := pinnedImage(image.Image); err != nil {

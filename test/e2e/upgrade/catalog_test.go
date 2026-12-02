@@ -63,6 +63,14 @@ func testPair(t *testing.T) releasePair {
 	return releasePair{From: testRelease(t, testPreviousVersion, "a"), To: testRelease(t, testTargetVersion, "b")}
 }
 
+func setOwnedCRDs(r *release, names ...string) {
+	r.CSV.Spec.CustomResourceDefinitions.Owned = nil
+	for _, name := range names {
+		r.CSV.Spec.CustomResourceDefinitions.Owned = append(r.CSV.Spec.CustomResourceDefinitions.Owned,
+			operatorsv1alpha1.CRDDescription{Name: name})
+	}
+}
+
 func testExpectations() ReleaseExpectations {
 	return ReleaseExpectations{Components: []Component{{Name: apiComponentName,
 		Deployment: testAPIImageName, Container: apiComponentName,
@@ -127,6 +135,12 @@ func TestBundleMetadataValidation(t *testing.T) {
 		invalid bool
 	}{
 		{"valid", func(*release) {}, false},
+		{"registration first", func(r *release) { setOwnedCRDs(r, registrationCRD, hfcCRD) }, false},
+		{"no owned CRDs", func(r *release) { setOwnedCRDs(r) }, true},
+		{"missing HFC", func(r *release) { setOwnedCRDs(r, registrationCRD) }, true},
+		{"duplicate HFC", func(r *release) { setOwnedCRDs(r, hfcCRD, hfcCRD) }, true},
+		{"duplicate registration", func(r *release) { setOwnedCRDs(r, hfcCRD, registrationCRD, registrationCRD) }, true},
+		{"extra definition", func(r *release) { setOwnedCRDs(r, hfcCRD, registrationCRD, "other.example.org") }, true},
 		{"mutable operand", func(r *release) { r.CSV.Spec.RelatedImages[0].Image = "quay.io/test/api:latest" }, true},
 		{"env disagreement", func(r *release) {
 			container := &r.CSV.Spec.InstallStrategy.StrategySpec.DeploymentSpecs[0].Spec.Template.Spec.Containers[0]

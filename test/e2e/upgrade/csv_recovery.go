@@ -5,6 +5,8 @@ package upgrade
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 
 	operatorsv1alpha1 "github.com/operator-framework/api/pkg/operators/v1alpha1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -12,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/utils/ptr"
 )
 
@@ -24,27 +27,55 @@ type csvApproval struct {
 	CSVResourceVersion string    `json:"csvResourceVersion"`
 }
 
-func (h *harness) recordCSVApproval(ctx context.Context, plan *unstructured.Unstructured, name string) error {
+func (h *harness) recordApproval(ctx context.Context, plan *unstructured.Unstructured, r release) error {
+	name := r.CSV.Name
 	if h.state.SubscriptionUID == "" || h.state.SubscriptionUID != h.subscriptionUID || plan.GetUID() == "" {
 		return fmt.Errorf("CSV approval requires recorded Subscription and InstallPlan identities")
 	}
 	if _, exists := h.state.CSVApprovals[name]; exists {
 		return fmt.Errorf("CSV %s already has an approval intent; refusing to replace its provenance", name)
 	}
-	current, err := h.resource(csvResource).List(ctx, metav1.ListOptions{FieldSelector: "metadata.name=" + name})
+	checkpoint, err := absentCheckpoint(ctx, h.resource(csvResource), name)
 	if err != nil {
-		return fmt.Errorf("read pre-approval CSV checkpoint failed")
+		return err
 	}
-	if len(current.Items) != 0 || current.GetResourceVersion() == "" || current.GetResourceVersion() == "0" {
-		return fmt.Errorf("CSV %s must be absent at a known resourceVersion before approval", name)
+	records := maps.Clone(h.state.CRDs)
+	if records == nil {
+		records = make(map[string]crdReceipt)
+	}
+	for _, crd := range r.ownedCRDs() {
+		if _, known := records[crd]; known {
+			if err = h.identifyCRD(ctx, crd, false); err != nil {
+				return err
+			}
+			records[crd] = h.state.CRDs[crd]
+			continue
+		}
+		rv, listErr := absentCheckpoint(ctx, h.clients.dynamic.Resource(crdResource), crd)
+		if listErr != nil {
+			return listErr
+		}
+		records[crd] = crdReceipt{CSV: name, ResourceVersion: rv}
 	}
 	if h.state.CSVApprovals == nil {
 		h.state.CSVApprovals = make(map[string]csvApproval)
 	}
 	h.state.CSVApprovals[name] = csvApproval{PlanName: plan.GetName(), PlanUID: plan.GetUID(),
-		CSVResourceVersion: current.GetResourceVersion()}
+		CSVResourceVersion: checkpoint}
+	h.state.CRDs = records
 	h.state.Approved = true
 	return h.saveState()
+}
+
+func absentCheckpoint(ctx context.Context, client dynamic.ResourceInterface, name string) (string, error) {
+	current, err := client.List(ctx, metav1.ListOptions{FieldSelector: "metadata.name=" + name})
+	if err != nil {
+		return "", fmt.Errorf("read pre-approval checkpoint for %s: %w", name, err)
+	}
+	if len(current.Items) != 0 || current.GetResourceVersion() == "" || current.GetResourceVersion() == "0" {
+		return "", fmt.Errorf("%s must be absent at a known resourceVersion before approval", name)
+	}
+	return current.GetResourceVersion(), nil
 }
 
 func (h *harness) recoverCSVUIDs(ctx context.Context) error {
@@ -59,12 +90,11 @@ func (h *harness) recoverCSVUIDs(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		intent, ok := h.state.CSVApprovals[name]
-		if !ok || !h.state.Approved || h.state.SubscriptionUID == "" || intent.PlanName == "" ||
-			intent.PlanUID == "" || intent.CSVResourceVersion == "" || intent.CSVResourceVersion == "0" {
+		intent := h.state.CSVApprovals[name]
+		if intent.CSVResourceVersion == "" || intent.CSVResourceVersion == "0" {
 			return fmt.Errorf("cleanup CSV %s has no recorded UID or recoverable approval intent; refusing deletion", name)
 		}
-		if err = h.waitForCSVCreation(ctx, name, intent); err != nil {
+		if err = h.waitForCreation(ctx, name, csvKind, name); err != nil {
 			return err
 		}
 		if err = h.recoverCSVCreationUID(ctx, csv, intent); err != nil {
@@ -74,66 +104,98 @@ func (h *harness) recoverCSVUIDs(ctx context.Context) error {
 	return nil
 }
 
-func (h *harness) waitForCSVCreation(ctx context.Context, name string, intent csvApproval) error {
-	return h.poll(ctx, "CSV creation provenance for "+name, func(ctx context.Context) (bool, error) {
-		obj, err := h.resource(planResource).Get(ctx, intent.PlanName, metav1.GetOptions{})
+func (h *harness) recordedPlan(ctx context.Context, csv string) (*operatorsv1alpha1.InstallPlan, error) {
+	intent := h.state.CSVApprovals[csv]
+	if !h.state.Approved || h.state.SubscriptionUID == "" || intent.PlanUID == "" || intent.PlanName == "" ||
+		!slices.Contains(h.state.CSVs, csv) {
+		return nil, fmt.Errorf("CSV %s has no valid approval intent", csv)
+	}
+	obj, err := h.resource(planResource).Get(ctx, intent.PlanName, metav1.GetOptions{})
+	if err != nil {
+		return nil, err
+	}
+	if obj.GetUID() != intent.PlanUID {
+		return nil, fmt.Errorf("InstallPlan %s was replaced", intent.PlanName)
+	}
+	plan, err := fromUnstructured[operatorsv1alpha1.InstallPlan](obj)
+	if err != nil {
+		return nil, fmt.Errorf("malformed InstallPlan %s", intent.PlanName)
+	}
+	if err = planSelectsCSV(&plan, h.state.SubscriptionUID, csv, h.state.Namespace); err != nil {
+		return nil, err
+	}
+	if plan.Spec.Approval != operatorsv1alpha1.ApprovalManual {
+		return nil, fmt.Errorf("InstallPlan %s must use manual approval", intent.PlanName)
+	}
+	return &plan, nil
+}
+
+func (h *harness) waitForCreation(ctx context.Context, csv, kind, name string) error {
+	return h.poll(ctx, "creation provenance for "+name, func(ctx context.Context) (bool, error) {
+		plan, err := h.recordedPlan(ctx, csv)
 		if err != nil {
 			return false, err
 		}
-		if obj.GetUID() != intent.PlanUID {
-			return false, fmt.Errorf("InstallPlan was replaced; refusing CSV recovery")
-		}
-		plan, err := fromUnstructured[operatorsv1alpha1.InstallPlan](obj)
-		if err != nil {
-			return false, fmt.Errorf("malformed InstallPlan during CSV recovery")
-		}
-		if err = planSelectsCSV(&plan, h.state.SubscriptionUID, name, h.state.Namespace); err != nil {
-			return false, err
-		}
-		if !plan.Spec.Approved || plan.Spec.Approval != operatorsv1alpha1.ApprovalManual {
-			return false, fmt.Errorf("InstallPlan approval does not establish CSV provenance")
+		if !plan.Spec.Approved {
+			return false, fmt.Errorf("InstallPlan approval does not establish provenance for %s", name)
 		}
 		for _, step := range plan.Status.Plan {
-			if step.Resource.Kind != csvKind {
+			resource := step.Resource
+			if resource.Kind != kind || resource.Name != name {
 				continue
+			}
+			if resource.CatalogSource != catalogName || resource.CatalogSourceNamespace != h.state.Namespace ||
+				(kind == crdKind && resource.Group != crdResource.Group) {
+				return false, fmt.Errorf("unexpected InstallPlan step source or API group for %s", name)
 			}
 			switch step.Status {
 			case operatorsv1alpha1.StepStatusCreated:
 				return true, nil
+			case operatorsv1alpha1.StepStatusWaitingForAPI:
+				// OLM sets this CRD step after Create succeeds, before establishment.
+				if kind == crdKind {
+					return true, nil
+				}
 			case operatorsv1alpha1.StepStatusPresent:
-				return false, fmt.Errorf("InstallPlan found an existing CSV; refusing to adopt it")
+				return false, fmt.Errorf("InstallPlan found an existing %s; refusing to adopt it", name)
 			}
 		}
 		if plan.Status.Phase == operatorsv1alpha1.InstallPlanPhaseComplete ||
 			plan.Status.Phase == operatorsv1alpha1.InstallPlanPhaseFailed {
-			return false, fmt.Errorf("finished InstallPlan does not prove CSV creation")
+			return false, fmt.Errorf("finished InstallPlan does not prove creation of %s", name)
 		}
-		// CSV creation and its step-status update are separate API requests.
+		// Object creation and its step-status update are separate API requests.
 		return false, nil
 	})
 }
 
 func (h *harness) recoverCSVCreationUID(ctx context.Context,
 	current *unstructured.Unstructured, intent csvApproval) error {
+	client := h.clients.watches.Resource(csvResource).Namespace(h.state.Namespace)
+	if err := h.verifyCreationHistory(ctx, client, current, intent.CSVResourceVersion); err != nil {
+		return err
+	}
+	return h.recordCSVUID(current)
+}
+
+func (h *harness) verifyCreationHistory(ctx context.Context, client dynamic.ResourceInterface,
+	current *unstructured.Unstructured, checkpoint string) error {
 	ctx, cancel := context.WithTimeout(ctx, h.config.Timeout)
 	defer cancel()
-	client := h.clients.watches.Resource(csvResource).Namespace(h.state.Namespace)
 	options := metav1.ListOptions{FieldSelector: "metadata.name=" + current.GetName(),
-		ResourceVersion: intent.CSVResourceVersion, AllowWatchBookmarks: true, TimeoutSeconds: ptr.To[int64](60)}
+		ResourceVersion: checkpoint, AllowWatchBookmarks: true, TimeoutSeconds: ptr.To[int64](60)}
 	for {
 		stream, err := client.Watch(ctx, options)
 		if err != nil {
-			return fmt.Errorf("CSV creation history unavailable; refusing unverified recovery")
+			return fmt.Errorf("creation history unavailable for %s: %w", current.GetName(), err)
 		}
-		created, err := readCSVCreation(ctx, stream, &options, current)
+		created, err := readCreation(ctx, stream, &options, current)
 		stream.Stop()
 		if err != nil {
 			return err
 		}
-		if created != nil {
-			// Persist before deleting any provenance or CSV, so an interrupted
-			// cleanup can safely resume using the original UID alone.
-			return h.recordCSVUID(created)
+		if created {
+			return nil
 		}
 		if !waitForWatchReconnect(ctx) {
 			return ctx.Err()
@@ -141,22 +203,22 @@ func (h *harness) recoverCSVCreationUID(ctx context.Context,
 	}
 }
 
-func readCSVCreation(ctx context.Context, stream watch.Interface, options *metav1.ListOptions,
-	current *unstructured.Unstructured) (*unstructured.Unstructured, error) {
+func readCreation(ctx context.Context, stream watch.Interface, options *metav1.ListOptions,
+	current *unstructured.Unstructured) (bool, error) {
 	for {
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return false, ctx.Err()
 		case event, open := <-stream.ResultChan():
 			if !open {
-				return nil, nil
+				return false, nil
 			}
 			if event.Type == watch.Error {
-				return nil, fmt.Errorf("CSV creation history lost; refusing unverified recovery")
+				return false, fmt.Errorf("creation history lost for %s; refusing recovery", current.GetName())
 			}
 			obj, ok := event.Object.(*unstructured.Unstructured)
 			if !ok || obj.GetResourceVersion() == "" {
-				return nil, fmt.Errorf("invalid CSV creation history")
+				return false, fmt.Errorf("invalid creation history for %s", current.GetName())
 			}
 			options.ResourceVersion = obj.GetResourceVersion()
 			if event.Type == watch.Bookmark {
@@ -164,9 +226,9 @@ func readCSVCreation(ctx context.Context, stream watch.Interface, options *metav
 			}
 			if event.Type != watch.Added || obj.GetUID() == "" || obj.GetUID() != current.GetUID() ||
 				obj.GetName() != current.GetName() || obj.GetNamespace() != current.GetNamespace() {
-				return nil, fmt.Errorf("CSV is not the original creation after approval; refusing deletion")
+				return false, fmt.Errorf("%s is not the original creation after approval; refusing deletion", current.GetName())
 			}
-			return obj, nil
+			return true, nil
 		}
 	}
 }

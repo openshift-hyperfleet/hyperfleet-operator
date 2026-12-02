@@ -101,6 +101,7 @@ func TestInstalledCSVMatchesImmutableBundle(t *testing.T) {
 	}{
 		{"matching", func(*release) {}, false},
 		{"version drift", func(r *release) { r.CSV.Spec.Version.Major = 99 }, true},
+		{"extra owned CRD", func(r *release) { setOwnedCRDs(r, hfcCRD, registrationCRD) }, true},
 		{"related image drift", func(r *release) {
 			image := testImage(apiComponentName, "c")
 			r.CSV.Spec.RelatedImages[0].Image = image

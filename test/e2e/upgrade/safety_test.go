@@ -110,14 +110,18 @@ func TestWatchReconnectFailureIsReported(t *testing.T) {
 	}
 }
 
+func testPlanStep(kind, name, group, namespace string) map[string]any {
+	return map[string]any{"resource": map[string]any{fieldKind: kind, fieldName: name, "group": group,
+		"sourceName": catalogName, fieldSourceNamespace: namespace}}
+}
+
 func validPlan() *unstructured.Unstructured {
 	p := object(olmAPIVersion, "InstallPlan", "install-target", "run-ns", map[string]any{
 		"approval": approvalManual, "approved": false, "clusterServiceVersionNames": []any{testTargetCSV}})
 	p.SetOwnerReferences([]metav1.OwnerReference{{Kind: subscriptionKind, UID: "subscription-uid"}})
 	p.Object["status"] = map[string]any{fieldPhase: "RequiresApproval",
-		"plan": []any{map[string]any{"resource": map[string]any{
-			fieldKind: csvKind, fieldName: testTargetCSV, "sourceName": catalogName,
-			fieldSourceNamespace: "run-ns"}}}}
+		"plan": []any{testPlanStep(csvKind, testTargetCSV, csvResource.Group, p.GetNamespace()),
+			testPlanStep(crdKind, hfcCRD, crdResource.Group, p.GetNamespace())}}
 	return p
 }
 
@@ -143,6 +147,20 @@ func TestInstallPlanApprovalRejectsWrongIdentity(t *testing.T) {
 		{"already approved", func(p *unstructured.Unstructured) {
 			p.Object[fieldSpec].(map[string]any)["approved"] = true
 		}, true},
+		{"undeclared CRD", func(p *unstructured.Unstructured) {
+			status := p.Object["status"].(map[string]any)
+			status["plan"] = append(status["plan"].([]any),
+				testPlanStep(crdKind, registrationCRD, crdResource.Group, p.GetNamespace()))
+		}, true},
+		{"missing owned CRD", func(p *unstructured.Unstructured) {
+			status := p.Object["status"].(map[string]any)
+			status["plan"] = status["plan"].([]any)[:1]
+		}, true},
+		{"duplicate owned CRD", func(p *unstructured.Unstructured) {
+			status := p.Object["status"].(map[string]any)
+			steps := status["plan"].([]any)
+			status["plan"] = append(steps, steps[1])
+		}, true},
 		{"unresolved", func(p *unstructured.Unstructured) { p.Object["status"].(map[string]any)["plan"] = []any{} }, true},
 		{"failed", func(p *unstructured.Unstructured) {
 			p.Object["status"].(map[string]any)[fieldPhase] = phaseFailed
@@ -155,7 +173,9 @@ func TestInstallPlanApprovalRejectsWrongIdentity(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p := validPlan()
 			tc.change(p)
-			err := planForApproval(p, "subscription-uid", testTargetCSV, "run-ns")
+			r := testRelease(t, testTargetVersion, "b")
+			r.CSV.Name = testTargetCSV
+			err := planForApproval(p, "subscription-uid", r, "run-ns")
 			if (err != nil) != tc.invalid {
 				t.Fatalf("error=%v; invalid=%v", err, tc.invalid)
 			}
@@ -189,8 +209,9 @@ func fakeHarness(t *testing.T, objects ...runtime.Object) *harness {
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
 		map[schema.GroupVersionResource]string{
 			hfcResource: "HyperFleetConfigList", crdResource: "CustomResourceDefinitionList",
-			subResource: "SubscriptionList",
-			csvResource: "ClusterServiceVersionList", planResource: "InstallPlanList",
+			crdInstances[registrationCRD]: testRegistrationList,
+			subResource:                   "SubscriptionList",
+			csvResource:                   "ClusterServiceVersionList", planResource: "InstallPlanList",
 			catalogResource:    "CatalogSourceList",
 			deploymentResource: "DeploymentList", podResource: "PodList",
 		}, objects...)
