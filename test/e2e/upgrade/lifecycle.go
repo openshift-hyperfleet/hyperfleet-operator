@@ -342,7 +342,7 @@ func (h *harness) cleanupInstallation(ctx context.Context) (result error) {
 	if err = h.cleanupHFC(ctx); err != nil {
 		return err
 	}
-	if h.state.CRDs == nil && (h.state.Approved || h.state.CRDUID != "") {
+	if h.state.CRDs == nil && h.state.CRDUID != "" {
 		h.state.CRDs = map[string]crdReceipt{hfcCRD: {UID: h.state.CRDUID}}
 	}
 	if err = h.cleanupOLM(ctx); err != nil {
@@ -357,10 +357,24 @@ func (h *harness) cleanupInstallation(ctx context.Context) (result error) {
 	if ignoreNotFound(err) != nil {
 		return err
 	}
-	return h.poll(ctx, "namespace cleanup", func(ctx context.Context) (bool, error) {
+	if err = h.poll(ctx, "namespace cleanup", func(ctx context.Context) (bool, error) {
 		_, err := h.clients.kube.CoreV1().Namespaces().Get(ctx, h.state.Namespace, metav1.GetOptions{})
 		return apierrors.IsNotFound(err), ignoreNotFound(err)
-	})
+	}); err != nil {
+		return err
+	}
+	// An older receipt may lack the original CRD UID and creation checkpoint.
+	// Finish teardown of known resources before reporting the unverified CRD.
+	if h.state.CRDs == nil && h.state.Approved {
+		_, err = h.clients.dynamic.Resource(crdResource).Get(ctx, hfcCRD, metav1.GetOptions{})
+		if err == nil {
+			return fmt.Errorf("legacy receipt has no recorded UID for CRD %s; refusing deletion", hfcCRD)
+		}
+		if !apierrors.IsNotFound(err) {
+			return fmt.Errorf("check legacy CRD %s after namespace cleanup: %w", hfcCRD, err)
+		}
+	}
+	return nil
 }
 
 func (h *harness) cleanupHFC(ctx context.Context) error {

@@ -295,19 +295,80 @@ func TestCleanupPreservesRegistration(t *testing.T) {
 }
 
 func TestLegacyReceiptLimitsCleanupToRecordedHFCDefinition(t *testing.T) {
-	for _, uid := range []types.UID{"legacy", ""} {
-		h := fakeHarness(t, testCRD(hfcCRD, "legacy"), testCRD(registrationCRD, "foreign"))
-		h.state.Approved, h.state.CRDUID = true, uid
-		err := h.cleanup(t.Context())
-		if (err == nil) != (uid != "") {
-			t.Fatalf("legacy receipt UID %q: %v", uid, err)
-		}
-		if uid == "" {
-			assertNoDeletes(t, h)
-		}
-		crds := h.clients.dynamic.Resource(crdResource)
-		if _, err = crds.Get(t.Context(), registrationCRD, metav1.GetOptions{}); err != nil {
-			t.Fatal("legacy cleanup removed the registration CRD", err)
-		}
+	for _, tc := range []struct {
+		name    string
+		uid     types.UID
+		present bool
+	}{
+		{"known CRD", "legacy", true},
+		{"unidentified CRD", "", true},
+		{"absent CRD", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			h, plan := csvApprovalHarness(t)
+			if err := h.recordApproval(ctx, plan, h.pair.To); err != nil {
+				t.Fatal(err)
+			}
+			csv := commitCSVApproval(t, h, plan)
+			h.state.CRDs, h.state.CRDUID = nil, tc.uid
+			if err := h.recordCSVUID(csv); err != nil {
+				t.Fatal(err)
+			}
+			h.state = savedReceipt(t, h)
+			dyn := h.clients.dynamic.(*dynamicfake.FakeDynamicClient)
+			crds := dyn.Resource(crdResource)
+			if tc.present {
+				if _, err := crds.Create(ctx, testCRD(hfcCRD, "legacy"), metav1.CreateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := crds.Create(ctx, testCRD(registrationCRD, "foreign"), metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			unidentified := tc.present && tc.uid == ""
+			err := h.cleanup(ctx)
+			if (err != nil) != unidentified {
+				t.Fatalf("legacy cleanup error = %v, unidentified CRD = %t", err, unidentified)
+			}
+			if unidentified && (!strings.Contains(err.Error(), hfcCRD) || !strings.Contains(err.Error(), "legacy")) {
+				t.Fatal("cleanup did not report the unidentified legacy CRD", err)
+			}
+			namespaces := h.clients.kube.CoreV1().Namespaces()
+			if _, err = namespaces.Get(ctx, testNamespace, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+				t.Fatal("test namespace survived legacy cleanup", err)
+			}
+			for gvr, name := range map[schema.GroupVersionResource]string{
+				subResource: subscriptionName, planResource: plan.GetName(), csvResource: csv.GetName(),
+			} {
+				if _, err = dyn.Tracker().Get(gvr, testNamespace, name); !apierrors.IsNotFound(err) {
+					t.Fatalf("%s %s survived legacy cleanup: %v", gvr.Resource, name, err)
+				}
+			}
+			if _, err = crds.Get(ctx, registrationCRD, metav1.GetOptions{}); err != nil {
+				t.Fatal("legacy cleanup removed the registration CRD", err)
+			}
+			_, err = crds.Get(ctx, hfcCRD, metav1.GetOptions{})
+			if unidentified {
+				if err != nil || savedReceipt(t, h).Cleaned {
+					t.Fatal("cleanup removed or marked the unidentified CRD clean", err)
+				}
+				if err = dyn.Tracker().Delete(crdResource, "", hfcCRD); err != nil {
+					t.Fatal(err)
+				}
+				h.state = savedReceipt(t, h)
+				if err = h.cleanup(ctx); err != nil {
+					t.Fatal("could not retry cleanup after the unidentified CRD was removed", err)
+				}
+			} else if !apierrors.IsNotFound(err) {
+				t.Fatal("expected the legacy definition to be absent", err)
+			}
+			leases := h.clients.kube.CoordinationV1().Leases(systemNamespace)
+			_, err = leases.Get(ctx, lockName, metav1.GetOptions{})
+			if !apierrors.IsNotFound(err) || !savedReceipt(t, h).Cleaned {
+				t.Fatal("completed cleanup still holds the lease or an incomplete receipt", err)
+			}
+			assertDeletesCarryUIDPreconditions(t, h)
+		})
 	}
 }

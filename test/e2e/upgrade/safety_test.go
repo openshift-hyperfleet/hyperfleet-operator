@@ -183,6 +183,26 @@ func TestInstallPlanApprovalRejectsWrongIdentity(t *testing.T) {
 	}
 }
 
+func TestInstallPlanApprovalRejectsWrongCRDSource(t *testing.T) {
+	for _, tc := range []struct{ name, field string }{
+		{"API group", "group"},
+		{"catalog name", "sourceName"},
+		{"catalog namespace", fieldSourceNamespace},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := validPlan()
+			step := p.Object["status"].(map[string]any)["plan"].([]any)[1].(map[string]any)
+			step["resource"].(map[string]any)[tc.field] = testOtherIdentity
+			r := testRelease(t, testTargetVersion, "b")
+			r.CSV.Name = testTargetCSV
+			err := planForApproval(p, "subscription-uid", r, p.GetNamespace())
+			if err == nil || !strings.Contains(err.Error(), "unexpected CRD step "+hfcCRD) {
+				t.Fatalf("expected approval to reject the CRD step with mismatched %s, got %v", tc.field, err)
+			}
+		})
+	}
+}
+
 func TestInstallPlanReferenceMustMatchUIDAndNamespace(t *testing.T) {
 	plan := validPlan()
 	plan.SetUID("plan-uid")

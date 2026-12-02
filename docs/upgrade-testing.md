@@ -342,8 +342,11 @@ resourceVersion, so a concurrent approval causes the plan to be read again.
 Before deleting a CRD, cleanup verifies its UID and lists its instances using
 a version served by that definition. A remaining registration or an unreadable instance
 list stops deletion and leaves the Lease and receipt for investigation.
-Older single-CRD receipts cover only HyperFleetConfig. If its definition still
-exists, cleanup requires its recorded UID.
+Older single-CRD receipts cover only HyperFleetConfig. If the definition still
+exists and the receipt lacks its UID, cleanup removes the verified test
+resources and namespace, reports the remaining CRD, and retains the Lease.
+After the cluster owner resolves the unverified CRD, rerun cleanup with the
+same receipt to release the Lease.
 
 An approval flag, matching name, or namespace alone never establishes CSV
 ownership. Missing provenance, expired creation history, or a replacement causes

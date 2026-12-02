@@ -37,7 +37,7 @@ func (h *harness) recordApproval(ctx context.Context, plan *unstructured.Unstruc
 	}
 	checkpoint, err := absentCheckpoint(ctx, h.resource(csvResource), name)
 	if err != nil {
-		return err
+		return fmt.Errorf("record approval for CSV %s: %w", name, err)
 	}
 	records := maps.Clone(h.state.CRDs)
 	if records == nil {
@@ -46,14 +46,14 @@ func (h *harness) recordApproval(ctx context.Context, plan *unstructured.Unstruc
 	for _, crd := range r.ownedCRDs() {
 		if _, known := records[crd]; known {
 			if err = h.identifyCRD(ctx, crd, false); err != nil {
-				return err
+				return fmt.Errorf("verify existing CRD %s before approval of CSV %s: %w", crd, name, err)
 			}
 			records[crd] = h.state.CRDs[crd]
 			continue
 		}
 		rv, listErr := absentCheckpoint(ctx, h.clients.dynamic.Resource(crdResource), crd)
 		if listErr != nil {
-			return listErr
+			return fmt.Errorf("record new CRD %s before approval of CSV %s: %w", crd, name, listErr)
 		}
 		records[crd] = crdReceipt{CSV: name, ResourceVersion: rv}
 	}

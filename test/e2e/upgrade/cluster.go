@@ -372,7 +372,7 @@ func (h *harness) waitInstalled(ctx context.Context, r release, planName string)
 		if err != nil {
 			return false, err
 		}
-		phase := stringField(plan, "status", fieldPhase)
+		phase := operatorsv1alpha1.InstallPlanPhase(stringField(plan, "status", fieldPhase))
 		csv, err := h.resource(csvResource).Get(ctx, r.CSV.Name, metav1.GetOptions{})
 		missingCSV := apierrors.IsNotFound(err)
 		if err != nil && !missingCSV {
@@ -383,16 +383,17 @@ func (h *harness) waitInstalled(ctx context.Context, r release, planName string)
 				return false, err
 			}
 		}
-		if phase == phaseFailed {
+		if phase == operatorsv1alpha1.InstallPlanPhaseFailed {
 			return false, fmt.Errorf("InstallPlan %s failed", planName)
 		}
 		// Capture creation history while it is fresh, even if OLM is still installing the CSV.
+		planComplete := phase == operatorsv1alpha1.InstallPlanPhaseComplete
 		for _, name := range r.ownedCRDs() {
-			if err = h.identifyCRD(ctx, name, phase != "Complete"); err != nil {
-				return false, err
+			if err = h.identifyCRD(ctx, name, !planComplete); err != nil {
+				return false, fmt.Errorf("track CRDs for InstallPlan %s: %w", planName, err)
 			}
 		}
-		if missingCSV || phase != "Complete" {
+		if missingCSV || !planComplete {
 			return false, nil
 		}
 		if stringField(csv, "status", fieldPhase) == phaseFailed {

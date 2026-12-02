@@ -148,40 +148,62 @@ func TestCleanupRecoversCSVAfterCommittedApprovalResponseIsLost(t *testing.T) {
 }
 
 func TestCleanupCancelsOnlyUnchangedUnapprovedIntent(t *testing.T) {
-	for _, approvalWins := range []bool{false, true} {
-		h, plan := csvApprovalHarness(t)
-		if err := h.recordApproval(t.Context(), plan, h.pair.To); err != nil {
-			t.Fatal(err)
-		}
-		dyn := h.clients.dynamic.(*dynamicfake.FakeDynamicClient)
-		checked := false
-		cancelPlan := func(action clienttesting.Action) (bool, runtime.Object, error) {
-			if checked {
+	for _, tc := range []struct {
+		name         string
+		approvalWins bool
+	}{
+		{"cancellation wins", false},
+		{"approval wins", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			h, plan := csvApprovalHarness(t)
+			if err := h.recordApproval(ctx, plan, h.pair.To); err != nil {
+				t.Fatal(err)
+			}
+			dyn := h.clients.dynamic.(*dynamicfake.FakeDynamicClient)
+			checked := false
+			cancelPlan := func(action clienttesting.Action) (bool, runtime.Object, error) {
+				if checked {
+					return false, nil, nil
+				}
+				checked = true
+				pre := action.(clienttesting.DeleteAction).GetDeleteOptions().Preconditions
+				if pre == nil || pre.UID == nil || *pre.UID != plan.GetUID() ||
+					pre.ResourceVersion == nil || *pre.ResourceVersion != plan.GetResourceVersion() {
+					t.Fatal("unapproved plan deletion did not fence a concurrent approval")
+				}
+				if tc.approvalWins {
+					commitCSVApproval(t, h, plan)
+					return true, nil, apierrors.NewConflict(planResource.GroupResource(), plan.GetName(),
+						errors.New("approved"))
+				}
 				return false, nil, nil
 			}
-			checked = true
-			pre := action.(clienttesting.DeleteAction).GetDeleteOptions().Preconditions
-			if pre == nil || pre.UID == nil || *pre.UID != plan.GetUID() ||
-				pre.ResourceVersion == nil || *pre.ResourceVersion != plan.GetResourceVersion() {
-				t.Fatal("unapproved plan deletion did not fence a concurrent approval")
+			dyn.PrependReactor(testDeleteVerb, planResource.Resource, cancelPlan)
+			csv := object(olmAPIVersion, csvKind, h.pair.To.CSV.Name, testNamespace, nil)
+			csv.SetUID("created-csv-uid")
+			csv.SetResourceVersion("11")
+			if tc.approvalWins {
+				replayCSVCreation(t, h, watch.Event{Type: watch.Added, Object: csv})
 			}
-			if approvalWins {
-				commitCSVApproval(t, h, plan)
-				return true, nil, apierrors.NewConflict(planResource.GroupResource(), plan.GetName(), errors.New("approved"))
+			if err := h.cleanup(ctx); err != nil || !checked {
+				t.Fatalf("expected successful cleanup with a fenced plan deletion: %v", err)
 			}
-			return false, nil, nil
-		}
-		dyn.PrependReactor(testDeleteVerb, planResource.Resource, cancelPlan)
-		csv := object(olmAPIVersion, csvKind, h.pair.To.CSV.Name, testNamespace, nil)
-		csv.SetUID("created-csv-uid")
-		csv.SetResourceVersion("11")
-		replayCSVCreation(t, h, watch.Event{Type: watch.Added, Object: csv})
-		if err := h.cleanup(t.Context()); err != nil || !checked {
-			t.Fatalf("cancel or recover unapproved intent (approval won=%t): %v", approvalWins, err)
-		}
-		if approvalWins && savedReceipt(t, h).CSVUIDs[csv.GetName()] != csv.GetUID() {
-			t.Fatal("cleanup did not recover the committed approval's CSV")
-		}
+			if _, err := dyn.Tracker().Get(planResource, testNamespace, plan.GetName()); !apierrors.IsNotFound(err) {
+				t.Fatalf("InstallPlan survived cleanup: %v", err)
+			}
+			saved := savedReceipt(t, h)
+			if !saved.Cleaned {
+				t.Fatal("receipt did not record successful cleanup")
+			}
+			if tc.approvalWins && saved.CSVUIDs[csv.GetName()] != csv.GetUID() {
+				t.Fatal("cleanup did not recover the committed approval's CSV")
+			}
+			if !tc.approvalWins && len(saved.CSVUIDs) != 0 {
+				t.Fatal("cleanup recorded a CSV for the cancelled plan")
+			}
+		})
 	}
 }
 

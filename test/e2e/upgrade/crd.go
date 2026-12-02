@@ -36,7 +36,7 @@ func (h *harness) identifyCRD(ctx context.Context, name string, allowAbsent bool
 		return nil
 	}
 	if err != nil {
-		return err
+		return fmt.Errorf("get CRD %s: %w", name, err)
 	}
 	if record.UID != "" {
 		if record.UID != crd.GetUID() {
@@ -48,15 +48,18 @@ func (h *harness) identifyCRD(ctx context.Context, name string, allowAbsent bool
 		return fmt.Errorf("CRD %s has no UID or pre-approval checkpoint; refusing to adopt it", name)
 	}
 	if err = h.waitForCreation(ctx, record.CSV, crdKind, name); err != nil {
-		return err
+		return fmt.Errorf("verify InstallPlan creation of CRD %s: %w", name, err)
 	}
 	client := h.clients.watches.Resource(crdResource)
 	if err = h.verifyCreationHistory(ctx, client, crd, record.ResourceVersion); err != nil {
-		return err
+		return fmt.Errorf("verify creation history of CRD %s: %w", name, err)
 	}
 	record.UID = crd.GetUID()
 	h.state.CRDs[name] = record
-	return h.saveState()
+	if err = h.saveState(); err != nil {
+		return fmt.Errorf("save cleanup receipt for CRD %s: %w", name, err)
+	}
+	return nil
 }
 
 func (h *harness) cleanupCRD(ctx context.Context, name string) error {
@@ -66,8 +69,11 @@ func (h *harness) cleanupCRD(ctx context.Context, name string) error {
 	}
 	crds := h.clients.dynamic.Resource(crdResource)
 	crd, err := crds.Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
 	if err != nil {
-		return ignoreNotFound(err)
+		return fmt.Errorf("get CRD %s before deletion: %w", name, err)
 	}
 	uid := h.state.CRDs[name].UID
 	if uid == "" || uid != crd.GetUID() {
@@ -95,7 +101,7 @@ func (h *harness) cleanupCRD(ctx context.Context, name string) error {
 			return fmt.Errorf("refusing to delete CRD %s with remaining instances", name)
 		}
 		if err = crds.Delete(ctx, name, uidDelete(uid)); ignoreNotFound(err) != nil {
-			return err
+			return fmt.Errorf("delete CRD %s: %w", name, err)
 		}
 	}
 	return h.waitGone(ctx, crdResource, "", name)
