@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	operatorsv1alpha1 "github.com/operator-framework/api/pkg/operators/v1alpha1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -115,6 +116,20 @@ func testPlanStep(kind, name, group, namespace string) map[string]any {
 		"sourceName": catalogName, fieldSourceNamespace: namespace}}
 }
 
+func findTestPlanStep(t *testing.T, plan *unstructured.Unstructured, kind, name string) map[string]any {
+	t.Helper()
+	status := plan.Object["status"].(map[string]any)
+	for _, entry := range status["plan"].([]any) {
+		step := entry.(map[string]any)
+		resource := step["resource"].(map[string]any)
+		if resource[fieldKind] == kind && resource[fieldName] == name {
+			return step
+		}
+	}
+	t.Fatalf("InstallPlan %s has no step for %s %s", plan.GetName(), kind, name)
+	return nil
+}
+
 func validPlan() *unstructured.Unstructured {
 	p := object(olmAPIVersion, "InstallPlan", "install-target", "run-ns", map[string]any{
 		"approval": approvalManual, "approved": false, "clusterServiceVersionNames": []any{testTargetCSV}})
@@ -163,7 +178,7 @@ func TestInstallPlanApprovalRejectsWrongIdentity(t *testing.T) {
 		}, true},
 		{"unresolved", func(p *unstructured.Unstructured) { p.Object["status"].(map[string]any)["plan"] = []any{} }, true},
 		{"failed", func(p *unstructured.Unstructured) {
-			p.Object["status"].(map[string]any)[fieldPhase] = phaseFailed
+			p.Object["status"].(map[string]any)[fieldPhase] = string(operatorsv1alpha1.InstallPlanPhaseFailed)
 		}, true},
 		{"foreign catalog", func(p *unstructured.Unstructured) {
 			step := p.Object["status"].(map[string]any)["plan"].([]any)[0].(map[string]any)
@@ -191,7 +206,7 @@ func TestInstallPlanApprovalRejectsWrongCRDSource(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := validPlan()
-			step := p.Object["status"].(map[string]any)["plan"].([]any)[1].(map[string]any)
+			step := findTestPlanStep(t, p, crdKind, hfcCRD)
 			step["resource"].(map[string]any)[tc.field] = testOtherIdentity
 			r := testRelease(t, testTargetVersion, "b")
 			r.CSV.Name = testTargetCSV

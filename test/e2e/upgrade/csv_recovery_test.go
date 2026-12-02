@@ -4,6 +4,7 @@ package upgrade
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -44,13 +45,24 @@ func csvApprovalHarness(t *testing.T) (*harness, *unstructured.Unstructured) {
 	h.pair, h.subscriptionUID, h.state.SubscriptionUID = pair, sub.GetUID(), sub.GetUID()
 	h.state.CatalogUID, h.state.CSVs = catalog.GetUID(), []string{pair.To.CSV.Name}
 	h.config.Channel, h.config.Catalog = testChannel, stringField(catalog, fieldSpec, fieldImage)
-	h.clients.dynamic.(*dynamicfake.FakeDynamicClient).PrependReactor("list", crdResource.Resource,
-		func(clienttesting.Action) (bool, runtime.Object, error) {
+	dyn := h.clients.dynamic.(*dynamicfake.FakeDynamicClient)
+	dyn.PrependReactor("list", crdResource.Resource,
+		func(action clienttesting.Action) (bool, runtime.Object, error) {
+			name, ok := action.(clienttesting.ListAction).GetListRestrictions().Fields.RequiresExactMatch("metadata.name")
+			if !ok {
+				return true, nil, errors.New("expected a name-scoped CRD checkpoint request")
+			}
 			list := &unstructured.UnstructuredList{}
 			list.SetResourceVersion("20")
+			crd, err := dyn.Tracker().Get(crdResource, "", name)
+			if err == nil {
+				list.Items = []unstructured.Unstructured{*crd.(*unstructured.Unstructured)}
+			} else if !apierrors.IsNotFound(err) {
+				return true, nil, err
+			}
 			return true, list, nil
 		})
-	h.clients.dynamic.(*dynamicfake.FakeDynamicClient).PrependReactor("list", csvResource.Resource,
+	dyn.PrependReactor("list", csvResource.Resource,
 		func(action clienttesting.Action) (bool, runtime.Object, error) {
 			options := action.(clienttesting.ListActionImpl).GetListOptions()
 			if options.FieldSelector != "metadata.name="+pair.To.CSV.Name || options.ResourceVersion != "" {
@@ -98,6 +110,21 @@ func replayCSVCreation(t *testing.T, h *harness, event watch.Event) {
 		stream.Action(event.Type, event.Object)
 		return true, stream, nil
 	})
+}
+
+func TestRecordedPlanReadError(t *testing.T) {
+	h, plan := csvApprovalHarness(t)
+	ctx := t.Context()
+	if err := h.recordApproval(ctx, plan, h.pair.To); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.resource(planResource).Delete(ctx, plan.GetName(), metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := h.recordedPlan(ctx, h.pair.To.CSV.Name)
+	if !apierrors.IsNotFound(err) || !strings.Contains(err.Error(), "get InstallPlan "+plan.GetName()) {
+		t.Fatalf("expected a named InstallPlan read error preserving NotFound, got %v", err)
+	}
 }
 
 func TestCleanupRecoversCSVAfterCommittedApprovalResponseIsLost(t *testing.T) {
@@ -232,10 +259,10 @@ func TestCleanupRefusesUnprovenCSVRecovery(t *testing.T) {
 			case "unapproved plan":
 				updated.Object[fieldSpec].(map[string]any)["approved"] = false
 			case "preexisting CSV":
-				updated.Object["status"].(map[string]any)["plan"].([]any)[0].(map[string]any)["status"] =
+				findTestPlanStep(t, updated, csvKind, csv.GetName())["status"] =
 					string(operatorsv1alpha1.StepStatusPresent)
 			case "wrong catalog":
-				step := updated.Object["status"].(map[string]any)["plan"].([]any)[0].(map[string]any)
+				step := findTestPlanStep(t, updated, csvKind, csv.GetName())
 				step["resource"].(map[string]any)[fieldSourceNamespace] = "foreign-namespace"
 			case "expired history":
 				event = watch.Event{Type: watch.Error, Object: &metav1.Status{Code: 410, Reason: metav1.StatusReasonExpired}}

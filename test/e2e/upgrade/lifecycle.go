@@ -144,7 +144,7 @@ func (h *harness) prepare(ctx context.Context, fixtures []unstructured.Unstructu
 			return fmt.Errorf("target already contains %s; an isolated clean target is required", name)
 		}
 		if !apierrors.IsNotFound(err) {
-			return err
+			return fmt.Errorf("get CRD %s during upgrade preflight: %w", name, err)
 		}
 	}
 	subs, err := h.clients.dynamic.Resource(subResource).List(ctx, metav1.ListOptions{})

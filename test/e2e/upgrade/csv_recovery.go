@@ -112,7 +112,7 @@ func (h *harness) recordedPlan(ctx context.Context, csv string) (*operatorsv1alp
 	}
 	obj, err := h.resource(planResource).Get(ctx, intent.PlanName, metav1.GetOptions{})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("get InstallPlan %s for CSV %s: %w", intent.PlanName, csv, err)
 	}
 	if obj.GetUID() != intent.PlanUID {
 		return nil, fmt.Errorf("InstallPlan %s was replaced", intent.PlanName)

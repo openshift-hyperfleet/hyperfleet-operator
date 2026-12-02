@@ -37,25 +37,50 @@ func testCRD(name string, uid types.UID) *unstructured.Unstructured {
 }
 
 func TestCleanupListsRegistrationsThroughServedVersion(t *testing.T) {
-	crd := testCRD(registrationCRD, "original")
-	crd.Object[fieldSpec].(map[string]any)["versions"] = []any{
-		testCRDVersion("v1alpha1", false, false),
-		testCRDVersion("v1beta1", true, true),
-	}
 	regs := crdInstances[registrationCRD]
-	beta := regs
-	beta.Version = "v1beta1"
-	reg := object(beta.GroupVersion().String(), "ManagementClusterRegistration", "keep-me", "", nil)
-	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
-		map[schema.GroupVersionResource]string{regs: testRegistrationList, beta: testRegistrationList}, crd, reg)
-	h := fakeHarness(t)
-	h.clients.dynamic = client
-	h.state.CRDs = map[string]crdReceipt{registrationCRD: {UID: crd.GetUID()}}
-	err := h.cleanupCRD(t.Context(), registrationCRD)
-	if err == nil || !strings.Contains(err.Error(), "remaining instances") {
-		t.Fatalf("expected the registration in the served version to block cleanup: %v", err)
+	const beta = "v1beta1"
+	for _, tc := range []struct {
+		name        string
+		versions    []any
+		wantVersion string
+	}{
+		{"prefer served storage version", []any{
+			testCRDVersion(regs.Version, true, false), testCRDVersion(beta, true, true),
+		}, beta},
+		{"use first served version when storage is unserved", []any{
+			testCRDVersion(regs.Version, false, true), testCRDVersion("v1", true, false), testCRDVersion(beta, true, false),
+		}, "v1"},
+		{"no served version", []any{testCRDVersion(regs.Version, false, true)}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			crd := testCRD(registrationCRD, "original")
+			crd.Object[fieldSpec].(map[string]any)["versions"] = tc.versions
+			objects := []runtime.Object{crd}
+			listKinds := map[schema.GroupVersionResource]string{regs: testRegistrationList}
+			wantErr := "CRD has no served version"
+			if tc.wantVersion != "" {
+				instances := regs
+				instances.Version = tc.wantVersion
+				listKinds[instances] = testRegistrationList
+				reg := object(instances.GroupVersion().String(), "ManagementClusterRegistration", "keep-me", "", nil)
+				objects = append(objects, reg)
+				wantErr = "remaining instances"
+			}
+			client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds, objects...)
+			h := fakeHarness(t)
+			h.clients.dynamic = client
+			h.state.CRDs = map[string]crdReceipt{registrationCRD: {UID: crd.GetUID()}}
+			if err := h.cleanupCRD(t.Context(), registrationCRD); err == nil || !strings.Contains(err.Error(), wantErr) {
+				t.Fatalf("expected cleanup to report %q, got %v", wantErr, err)
+			}
+			for _, a := range client.Actions() {
+				if a.Matches("list", regs.Resource) && (tc.wantVersion == "" || a.GetResource().Version != tc.wantVersion) {
+					t.Fatalf("unexpected list through %s", a.GetResource())
+				}
+			}
+			assertNoDeletes(t, h)
+		})
 	}
-	assertNoDeletes(t, h)
 }
 
 func TestCleanupKeepsInFlightPlanUntilLateObjectsAreRecorded(t *testing.T) {
@@ -132,6 +157,27 @@ func TestPrepareRejectsTargetOnlyPreexistingCRD(t *testing.T) {
 	assertNoDeletes(t, h)
 }
 
+func TestPrepareReportsFailedCRDRead(t *testing.T) {
+	h := fakeHarness(t)
+	h.pair = testPair(t)
+	setOwnedCRDs(&h.pair.To, hfcCRD, registrationCRD)
+	leases := h.clients.kube.CoordinationV1().Leases(systemNamespace)
+	if err := leases.Delete(t.Context(), lockName, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	dyn := h.clients.dynamic.(*dynamicfake.FakeDynamicClient)
+	dyn.PrependReactor("get", crdResource.Resource, func(a clienttesting.Action) (bool, runtime.Object, error) {
+		if a.(clienttesting.GetAction).GetName() != registrationCRD {
+			return false, nil, nil
+		}
+		return true, nil, apierrors.NewForbidden(crdResource.GroupResource(), "", errors.New("access denied"))
+	})
+	err := h.prepare(t.Context(), nil)
+	if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), registrationCRD) {
+		t.Fatalf("expected the denied CRD read to identify %s and preserve Forbidden, got %v", registrationCRD, err)
+	}
+}
+
 func TestUpgradeRetainsOriginalSingletonWithTwoOwnedCRDs(t *testing.T) {
 	h, _ := healthyAPIHarness(t)
 	setOwnedCRDs(&h.pair.To, hfcCRD, registrationCRD)
@@ -171,46 +217,76 @@ func TestUpgradeRecoversTargetOnlyCRDBeforeCSVInstallation(t *testing.T) {
 	}
 }
 
-func checkInterruptedCRDInstall(t *testing.T, stepStatus operatorsv1alpha1.StepStatus, replaced, wantErr bool) {
+func registrationUpgradeHarness(t *testing.T) (*harness, *unstructured.Unstructured) {
 	t.Helper()
 	h, plan := csvApprovalHarness(t)
 	setOwnedCRDs(&h.pair.To, registrationCRD, hfcCRD)
 	ctx := t.Context()
-	dyn := h.clients.dynamic.(*dynamicfake.FakeDynamicClient)
 	baseline := testCRD(hfcCRD, "baseline-crd-uid")
-	if _, err := dyn.Resource(crdResource).Create(ctx, baseline, metav1.CreateOptions{}); err != nil {
+	if _, err := h.clients.dynamic.Resource(crdResource).Create(ctx, baseline, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	h.state.CRDs = map[string]crdReceipt{hfcCRD: {UID: baseline.GetUID(), CSV: h.pair.From.CSV.Name}}
+	status := plan.Object["status"].(map[string]any)
+	registrationStep := testPlanStep(crdKind, registrationCRD, crdResource.Group, testNamespace)
+	status["plan"] = append(status["plan"].([]any), registrationStep)
+	updated, err := h.resource(planResource).Update(ctx, plan, metav1.UpdateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h, updated
+}
+
+func TestApprovalRefusesPreexistingRegistrationCRD(t *testing.T) {
+	h, _ := registrationUpgradeHarness(t)
+	dyn := h.clients.dynamic.(*dynamicfake.FakeDynamicClient)
+	ctx := t.Context()
+	foreign := testCRD(registrationCRD, "foreign")
+	if _, err := dyn.Resource(crdResource).Create(ctx, foreign, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := h.approve(ctx, h.pair.To, "initial-plan")
+	if err == nil || !strings.Contains(err.Error(), registrationCRD+" must be absent") {
+		t.Fatalf("expected approval to reject the existing registration CRD, got %v", err)
+	}
+	for _, a := range dyn.Actions() {
+		if a.Matches("patch", planResource.Resource) {
+			t.Fatal("attempted to approve the InstallPlan despite the existing registration CRD")
+		}
+	}
+	if _, recorded := h.state.CRDs[registrationCRD]; recorded || len(h.state.CSVApprovals) != 0 {
+		t.Fatal("recorded an approval intent or adopted the existing registration CRD")
+	}
+}
+
+func checkInterruptedCRDInstall(t *testing.T, stepStatus operatorsv1alpha1.StepStatus, replaced, wantErr bool) {
+	t.Helper()
+	h, plan := registrationUpgradeHarness(t)
+	ctx := t.Context()
+	dyn := h.clients.dynamic.(*dynamicfake.FakeDynamicClient)
+	baseline := h.state.CRDs[hfcCRD]
 	config := object(hfcResource.GroupVersion().String(), "HyperFleetConfig", hfcName, "", nil)
 	config.SetUID("singleton-uid")
 	if _, err := dyn.Resource(hfcResource).Create(ctx, config, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	h.state.HFCUID = config.GetUID()
-	status := plan.Object["status"].(map[string]any)
-	registrationStep := testPlanStep(crdKind, registrationCRD, crdResource.Group, testNamespace)
-	status["plan"] = append(status["plan"].([]any), registrationStep)
-	if _, err := h.resource(planResource).Update(ctx, plan, metav1.UpdateOptions{}); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := h.approve(ctx, h.pair.To, "initial-plan"); err != nil {
 		t.Fatal(err)
 	}
 	state := savedReceipt(t, h)
 	newCRD := state.CRDs[registrationCRD]
 	if newCRD.CSV != h.pair.To.CSV.Name || newCRD.ResourceVersion != "20" || newCRD.UID != "" ||
-		state.CRDs[hfcCRD].UID != baseline.GetUID() || state.CRDs[hfcCRD].CSV != h.pair.From.CSV.Name {
+		state.CRDs[hfcCRD] != baseline {
 		t.Fatal("target approval did not preserve baseline identity and checkpoint the new CRD", state.CRDs)
 	}
 	plan, err := h.resource(planResource).Get(ctx, plan.GetName(), metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	status = plan.Object["status"].(map[string]any)
 	// OLM stopped partway through this plan, before creating its CSV.
-	status[fieldPhase] = phaseFailed
-	status["plan"].([]any)[2].(map[string]any)["status"] = string(stepStatus)
+	plan.Object["status"].(map[string]any)[fieldPhase] = string(operatorsv1alpha1.InstallPlanPhaseFailed)
+	findTestPlanStep(t, plan, crdKind, registrationCRD)["status"] = string(stepStatus)
 	if _, err = h.resource(planResource).Update(ctx, plan, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
