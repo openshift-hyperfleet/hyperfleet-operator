@@ -70,7 +70,7 @@ func TestPlatformPreflightInspectsPulledIDsForEveryNodePlatform(t *testing.T) {
 	// Duplicate references and node architectures must not cause extra pulls.
 	h.pair.From.Images = map[string]string{"operator": h.config.Catalog}
 	for _, name := range []string{"amd64", "arm64", "arm64-second"} {
-		arch := strings.Split(name, "-")[0]
+		arch, _, _ := strings.Cut(name, "-")
 		_, err := h.clients.kube.CoreV1().Nodes().Create(t.Context(), &corev1.Node{
 			ObjectMeta: metav1.ObjectMeta{Name: name},
 			Status: corev1.NodeStatus{NodeInfo: corev1.NodeSystemInfo{
