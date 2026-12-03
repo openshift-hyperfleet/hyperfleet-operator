@@ -26,6 +26,8 @@ import (
 	hyperfleetv1alpha1 "github.com/openshift-hyperfleet/hyperfleet-operator/api/v1alpha1"
 )
 
+const deploymentTimedOutReason = "ProgressDeadlineExceeded"
+
 // IsProgressDeadlineExceeded reports whether dep's Progressing condition is
 // False with reason ProgressDeadlineExceeded for the Deployment's current
 // generation.
@@ -35,10 +37,17 @@ func IsProgressDeadlineExceeded(dep *appsv1.Deployment) bool {
 	}
 	for _, c := range dep.Status.Conditions {
 		if c.Type == appsv1.DeploymentProgressing {
-			return c.Status == corev1.ConditionFalse && c.Reason == "ProgressDeadlineExceeded"
+			return c.Status == corev1.ConditionFalse && c.Reason == deploymentTimedOutReason
 		}
 	}
 	return false
+}
+
+// ProgressDeadlineExceededMessage is the message for a stalled rollout,
+// shared by the Degraded and Progressing conditions so they cannot drift.
+// subject names the operand, e.g. "API" or "Sentinel (clusters)".
+func ProgressDeadlineExceededMessage(subject string) string {
+	return fmt.Sprintf("the %s Deployment has exceeded its progress deadline", subject)
 }
 
 // DegradedCondition reports Degraded=True when dep has exceeded its progress
@@ -51,7 +60,7 @@ func DegradedCondition(dep *appsv1.Deployment, subject string) metav1.Condition 
 			Type:    hyperfleetv1alpha1.ConditionDegraded,
 			Status:  metav1.ConditionTrue,
 			Reason:  hyperfleetv1alpha1.ReasonProgressDeadlineExceeded,
-			Message: fmt.Sprintf("the %s Deployment has exceeded its progress deadline", subject),
+			Message: ProgressDeadlineExceededMessage(subject),
 		}
 	}
 	return metav1.Condition{

@@ -221,7 +221,7 @@ func progressingCondition(dep *appsv1.Deployment, resourceType string) metav1.Co
 			Type:    hyperfleetv1alpha1.ConditionProgressing,
 			Status:  metav1.ConditionFalse,
 			Reason:  hyperfleetv1alpha1.ReasonProgressDeadlineExceeded,
-			Message: fmt.Sprintf("the Sentinel (%s) Deployment has exceeded its progress deadline", resourceType),
+			Message: component.ProgressDeadlineExceededMessage(fmt.Sprintf("Sentinel (%s)", resourceType)),
 		}
 	}
 

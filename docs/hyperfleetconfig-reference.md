@@ -254,11 +254,28 @@ operator can maintain every operand.
 
 ### Operator condition types
 
+`HyperFleetConfig` reports conditions at two levels, using the same three types:
+
+- **Top-level** (`status.conditions`): the overall health of HyperFleet, rolled
+  up from every component.
+- **Component-level** (`status.components`): each operand's own health. See
+  [Per-component conditions](#per-component-conditions).
+
+#### Top-level
+
 | Type | True means | False means |
 |---|---|---|
-| `Available` | Every component reports available. For the current API component, all desired Deployment replicas are available. | At least one component is missing, unavailable, or not fully ready. |
+| `Available` | Every component reports available. | At least one component is missing, unavailable, or not fully ready. |
 | `Progressing` | At least one component is rolling out. | All observed components have completed rollout, or a rollout has stalled (`ProgressDeadlineExceeded`). |
 | `Degraded` | The latest reconcile found a missing referenced Secret, another reconciliation error, or an operand Deployment has exceeded its progress deadline. | No failure signal was found. |
+
+#### Component-level
+
+| Type | True means | False means |
+|---|---|---|
+| `Available` | All of the component's desired Deployment replicas are available. | The component's Deployment is missing or not all desired replicas are available. |
+| `Progressing` | The component's Deployment does not exist yet or has not completed rollout of its current generation. | The rollout has completed, or has stalled (`ProgressDeadlineExceeded`). |
+| `Degraded` | The component's Deployment has exceeded its progress deadline. | No stalled rollout was found. |
 
 For the API component, `/readyz` requires a working database connection.
 Consequently, `Available=True` implies the API Deployment has ready replicas

@@ -204,7 +204,10 @@ func APIBaseURL(cr *hyperfleetv1alpha1.HyperFleetConfig, namespace string) strin
 // replica-count/generation lag rather than trusting the Deployment's own
 // "Progressing" condition Reason verbatim, since that built-in condition stays
 // True/NewReplicaSetAvailable even at steady state, which is not what
-// HyperFleetConfig's Progressing means.
+// HyperFleetConfig's Progressing means. The one exception is the
+// ProgressDeadlineExceeded reason, which has no replica-count equivalent: it
+// is trusted for the current generation and reported as Progressing=False and
+// Degraded=True.
 func (c *Component) Conditions(_ context.Context, _ *hyperfleetv1alpha1.HyperFleetConfig, applied []client.Object) ([]metav1.Condition, error) {
 	dep := findDeployment(applied)
 	return []metav1.Condition{
@@ -298,7 +301,7 @@ func progressingCondition(dep *appsv1.Deployment) metav1.Condition {
 			Type:    hyperfleetv1alpha1.ConditionProgressing,
 			Status:  metav1.ConditionFalse,
 			Reason:  hyperfleetv1alpha1.ReasonProgressDeadlineExceeded,
-			Message: "the API Deployment has exceeded its progress deadline",
+			Message: component.ProgressDeadlineExceededMessage("API"),
 		}
 	}
 

@@ -705,6 +705,30 @@ var _ = Describe("HyperFleetConfig Controller", func() {
 			Expect(sentinelDegraded.Status).To(Equal(metav1.ConditionFalse), "sentinel %s", rt)
 			Expect(sentinelDegraded.Reason).To(Equal(hyperfleetv1alpha1.ReasonAsExpected), "sentinel %s", rt)
 		}
+
+		By("simulating both rollouts completing")
+		rolledOut := func(dep *appsv1.Deployment) {
+			dep.Status.AvailableReplicas = 1
+			dep.Status.ReadyReplicas = 1
+			dep.Status.Conditions = []appsv1.DeploymentCondition{{
+				Type:   appsv1.DeploymentProgressing,
+				Status: corev1.ConditionTrue,
+				Reason: "NewReplicaSetAvailable",
+			}}
+		}
+		patchDeploymentStatus(apicomponent.ResourceName, rolledOut)
+		patchDeploymentStatus(sentinelcomponent.ResourceName("clusters"), rolledOut)
+
+		doReconcile()
+		cr = getCR()
+		Expect(conditionByType(cr, hyperfleetv1alpha1.ConditionDegraded).Status).To(Equal(metav1.ConditionFalse))
+		Expect(conditionByType(cr, hyperfleetv1alpha1.ConditionDegraded).Reason).To(Equal(hyperfleetv1alpha1.ReasonAsExpected))
+		Expect(conditionByType(cr, hyperfleetv1alpha1.ConditionProgressing).Status).To(Equal(metav1.ConditionFalse))
+		Expect(conditionByType(cr, hyperfleetv1alpha1.ConditionProgressing).Reason).To(Equal(hyperfleetv1alpha1.ReasonRolloutComplete))
+		Expect(conditionByType(cr, hyperfleetv1alpha1.ConditionAvailable).Status).To(Equal(metav1.ConditionTrue))
+		for _, name := range []string{apicomponent.ComponentName, sentinelcomponent.ComponentName + "-clusters"} {
+			Expect(componentConditionByType(cr, name, hyperfleetv1alpha1.ConditionDegraded).Status).To(Equal(metav1.ConditionFalse), "component %s", name)
+		}
 	})
 
 	It("reports Available=False when the operand Deployment goes down after having been healthy", func() {
