@@ -53,93 +53,9 @@ func aggregateStatus(cr *hyperfleetv1alpha1.HyperFleetConfig, componentCondition
 	changed := false
 
 	flat := flattenConditions(componentConditions)
-	var conditions []metav1.Condition
-
-	// Degraded: start from Degraded=False, then override it with the first
-	// failure found. Controller-level signals take precedence over components:
-	// a missing Secret first, since it is usually the root cause of a
-	// downstream reconcile error (e.g. a mount failure), then a reconcile
-	// error, then the first component reporting Degraded=True. The
-	// reconcile-error message deliberately does NOT echo reconcileErr.Error():
-	// status.conditions is readable by any principal with get/list on this
-	// cluster-scoped CRD, and wrapped errors can contain internal network
-	// details. The caller logs the real error.
-	degradedCondition := metav1.Condition{
-		Type:    hyperfleetv1alpha1.ConditionDegraded,
-		Status:  metav1.ConditionFalse,
-		Reason:  hyperfleetv1alpha1.ReasonAsExpected,
-		Message: "no failure detected",
-	}
-	if len(missingSecrets) > 0 {
-		degradedCondition = metav1.Condition{
-			Type:    hyperfleetv1alpha1.ConditionDegraded,
-			Status:  metav1.ConditionTrue,
-			Reason:  hyperfleetv1alpha1.ReasonReferencedSecretMissing,
-			Message: "referenced secret(s) missing in the operator's namespace: " + strings.Join(missingSecrets, ", "),
-		}
-	} else if reconcileErr != nil {
-		degradedCondition = metav1.Condition{
-			Type:    hyperfleetv1alpha1.ConditionDegraded,
-			Status:  metav1.ConditionTrue,
-			Reason:  hyperfleetv1alpha1.ReasonReconcileError,
-			Message: "the last reconcile failed; see the operator's logs for details",
-		}
-	} else if componentsCollected {
-		for _, c := range flat {
-			if c.Type == hyperfleetv1alpha1.ConditionDegraded && c.Status == metav1.ConditionTrue {
-				degradedCondition = c
-				break
-			}
-		}
-	}
-	conditions = append(conditions, degradedCondition)
-
+	conditions := []metav1.Condition{rollupDegraded(flat, componentsCollected, missingSecrets, reconcileErr)}
 	if componentsCollected {
-		// Available: True unless some component is not available, in which
-		// case the first such component's condition is surfaced.
-		availableCondition := metav1.Condition{
-			Type:    hyperfleetv1alpha1.ConditionAvailable,
-			Status:  metav1.ConditionTrue,
-			Reason:  hyperfleetv1alpha1.ReasonDeploymentAvailable,
-			Message: "all components are available",
-		}
-		for _, c := range flat {
-			if c.Type == hyperfleetv1alpha1.ConditionAvailable && c.Status != metav1.ConditionTrue {
-				availableCondition = c
-				break
-			}
-		}
-		conditions = append(conditions, availableCondition)
-
-		// Progressing: the first component not reporting False wins (True,
-		// or Unknown when it cannot tell, rather than claiming completion);
-		// otherwise the first stalled component (Progressing=False/
-		// ProgressDeadlineExceeded) is surfaced, since a stall shares the
-		// False status with a completed rollout; otherwise RolloutComplete.
-		progressingCondition := metav1.Condition{
-			Type:    hyperfleetv1alpha1.ConditionProgressing,
-			Status:  metav1.ConditionFalse,
-			Reason:  hyperfleetv1alpha1.ReasonRolloutComplete,
-			Message: "all components have completed rollout",
-		}
-		var stalled *metav1.Condition
-		for i, c := range flat {
-			if c.Type != hyperfleetv1alpha1.ConditionProgressing {
-				continue
-			}
-			if c.Status != metav1.ConditionFalse {
-				progressingCondition = c
-				stalled = nil
-				break
-			}
-			if stalled == nil && c.Reason == hyperfleetv1alpha1.ReasonProgressDeadlineExceeded {
-				stalled = &flat[i]
-			}
-		}
-		if stalled != nil {
-			progressingCondition = *stalled
-		}
-		conditions = append(conditions, progressingCondition)
+		conditions = append(conditions, rollupAvailable(flat), rollupProgressing(flat))
 	}
 
 	// Once all conditions are collected, set them on the CR's status.conditions
@@ -161,6 +77,83 @@ func aggregateStatus(cr *hyperfleetv1alpha1.HyperFleetConfig, componentCondition
 	}
 
 	return changed
+}
+
+// rollupDegraded returns the first failure found, in precedence order: a
+// missing Secret, a reconcile error, then (if collected) a component's
+// Degraded=True. The reconcile error text is not published, since it may leak
+// internal details; the caller logs it.
+func rollupDegraded(flat []metav1.Condition, componentsCollected bool, missingSecrets []string, reconcileErr error) metav1.Condition {
+	switch {
+	case len(missingSecrets) > 0:
+		return metav1.Condition{
+			Type:    hyperfleetv1alpha1.ConditionDegraded,
+			Status:  metav1.ConditionTrue,
+			Reason:  hyperfleetv1alpha1.ReasonReferencedSecretMissing,
+			Message: "referenced secret(s) missing in the operator's namespace: " + strings.Join(missingSecrets, ", "),
+		}
+	case reconcileErr != nil:
+		return metav1.Condition{
+			Type:    hyperfleetv1alpha1.ConditionDegraded,
+			Status:  metav1.ConditionTrue,
+			Reason:  hyperfleetv1alpha1.ReasonReconcileError,
+			Message: "the last reconcile failed; see the operator's logs for details",
+		}
+	case componentsCollected:
+		for _, c := range flat {
+			if c.Type == hyperfleetv1alpha1.ConditionDegraded && c.Status == metav1.ConditionTrue {
+				return c
+			}
+		}
+	}
+	return metav1.Condition{
+		Type:    hyperfleetv1alpha1.ConditionDegraded,
+		Status:  metav1.ConditionFalse,
+		Reason:  hyperfleetv1alpha1.ReasonAsExpected,
+		Message: "no failure detected",
+	}
+}
+
+// rollupAvailable returns the first component that is not Available, or
+// Available=True if all are.
+func rollupAvailable(flat []metav1.Condition) metav1.Condition {
+	for _, c := range flat {
+		if c.Type == hyperfleetv1alpha1.ConditionAvailable && c.Status != metav1.ConditionTrue {
+			return c
+		}
+	}
+	return metav1.Condition{
+		Type:    hyperfleetv1alpha1.ConditionAvailable,
+		Status:  metav1.ConditionTrue,
+		Reason:  hyperfleetv1alpha1.ReasonDeploymentAvailable,
+		Message: "all components are available",
+	}
+}
+
+// rollupProgressing returns the first component not reporting False, else the
+// first stalled one (ProgressDeadlineExceeded), else RolloutComplete.
+func rollupProgressing(flat []metav1.Condition) metav1.Condition {
+	var stalled *metav1.Condition
+	for i, c := range flat {
+		if c.Type != hyperfleetv1alpha1.ConditionProgressing {
+			continue
+		}
+		if c.Status != metav1.ConditionFalse {
+			return c
+		}
+		if stalled == nil && c.Reason == hyperfleetv1alpha1.ReasonProgressDeadlineExceeded {
+			stalled = &flat[i]
+		}
+	}
+	if stalled != nil {
+		return *stalled
+	}
+	return metav1.Condition{
+		Type:    hyperfleetv1alpha1.ConditionProgressing,
+		Status:  metav1.ConditionFalse,
+		Reason:  hyperfleetv1alpha1.ReasonRolloutComplete,
+		Message: "all components have completed rollout",
+	}
 }
 
 // flattenConditions concatenates every component's conditions, preserving the
