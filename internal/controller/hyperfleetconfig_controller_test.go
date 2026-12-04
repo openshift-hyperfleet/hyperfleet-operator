@@ -377,11 +377,19 @@ var _ = Describe("HyperFleetConfig Controller", func() {
 		DeferCleanup(func() {
 			held := &unstructured.Unstructured{}
 			held.SetGroupVersionKind(authConfig.GetObjectKind().GroupVersionKind())
-			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(authConfig), held); err == nil {
-				// Clearing the finalizer lets the API server finish the
-				// already-issued deletion.
-				held.SetFinalizers(nil)
-				Expect(k8sClient.Update(ctx, held)).To(Succeed())
+			err := k8sClient.Get(ctx, client.ObjectKeyFromObject(authConfig), held)
+			if errors.IsNotFound(err) {
+				return
+			}
+			Expect(err).NotTo(HaveOccurred())
+			// Clearing the finalizer lets the API server finish an
+			// already-issued deletion; the explicit delete covers a spec
+			// that failed before the reconcile requested one, since
+			// envtest runs no garbage collector.
+			held.SetFinalizers(nil)
+			Expect(k8sClient.Update(ctx, held)).To(Succeed())
+			if err := k8sClient.Delete(ctx, held); err != nil && !errors.IsNotFound(err) {
+				Expect(err).NotTo(HaveOccurred())
 			}
 		})
 
@@ -491,9 +499,20 @@ var _ = Describe("HyperFleetConfig Controller", func() {
 		DeferCleanup(func() {
 			held := &unstructured.Unstructured{}
 			held.SetGroupVersionKind(route.GetObjectKind().GroupVersionKind())
-			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(route), held); err == nil {
-				held.SetFinalizers(nil)
-				Expect(k8sClient.Update(ctx, held)).To(Succeed())
+			err := k8sClient.Get(ctx, client.ObjectKeyFromObject(route), held)
+			if errors.IsNotFound(err) {
+				return
+			}
+			Expect(err).NotTo(HaveOccurred())
+			// Clearing the finalizer lets the API server finish an
+			// already-issued deletion; the explicit delete covers a spec
+			// that failed before the reconcile requested one, since
+			// deleteOperands does not cover gateway resources and envtest
+			// runs no garbage collector.
+			held.SetFinalizers(nil)
+			Expect(k8sClient.Update(ctx, held)).To(Succeed())
+			if err := k8sClient.Delete(ctx, held); err != nil && !errors.IsNotFound(err) {
+				Expect(err).NotTo(HaveOccurred())
 			}
 		})
 
