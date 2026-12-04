@@ -23,6 +23,7 @@ import (
 	"reflect"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -105,7 +106,10 @@ func DeleteOwnedObject(
 	kind := identity.GetObjectKind().GroupVersionKind().Kind
 	key := client.ObjectKeyFromObject(identity)
 	live := emptyOperand(identity)
-	if err := reader.Get(ctx, key, live); apierrors.IsNotFound(err) {
+	// An unserved API cannot hold an owned operand: a kind whose CRD is gone
+	// or was never installed is nothing to prune, not a cleanup failure.
+	// Forbidden or failed discovery produces other errors and stays fatal.
+	if err := reader.Get(ctx, key, live); apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
 		return false, nil
 	} else if err != nil {
 		return false, fmt.Errorf("read %s %s before prune: %w", kind, key, err)

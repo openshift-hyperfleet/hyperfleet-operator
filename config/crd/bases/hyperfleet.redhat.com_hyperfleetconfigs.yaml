@@ -113,10 +113,14 @@ spec:
                         description: |-
                           caConfigMapName is the operator-namespace ConfigMap containing ca.crt
                           for Envoy to verify this explicit serving certificate. Required only
-                          when the gateway is enabled.
+                          when the gateway is enabled. The operator-managed gateway CA ConfigMap
+                          name is reserved; name a separate partner-managed CA bundle.
                         maxLength: 253
                         pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                         type: string
+                        x-kubernetes-validations:
+                        - message: must not name the operator-managed gateway CA ConfigMap
+                          rule: self != 'hyperfleet-gateway-ca'
                       secretRef:
                         description: |-
                           secretRef references a kubernetes.io/tls Secret (providing tls.crt and

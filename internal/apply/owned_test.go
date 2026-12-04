@@ -25,7 +25,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -101,6 +103,20 @@ func TestGuardedOperandsAgainstAPIServer(t *testing.T) {
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(pending).To(BeTrue())
 		pending, err = DeleteOwnedObject(ctx, c, c, owner, desired(obj.Name))
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(pending).To(BeFalse())
+	})
+
+	t.Run("prune of an unserved kind is a no-op", func(t *testing.T) {
+		g := NewWithT(t)
+		// A kind whose CRD is gone or was never installed cannot hold an
+		// owned operand: cleanup must skip it rather than fail, so a partial
+		// API set still prunes the operands whose APIs remain served.
+		absent := &unstructured.Unstructured{}
+		absent.SetGroupVersionKind(schema.GroupVersionKind{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "HTTPRoute"})
+		absent.SetNamespace("default")
+		absent.SetName("absent")
+		pending, err := DeleteOwnedObject(t.Context(), c, c, owner, absent)
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(pending).To(BeFalse())
 	})

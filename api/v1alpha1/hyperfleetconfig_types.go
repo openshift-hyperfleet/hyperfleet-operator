@@ -257,9 +257,11 @@ type TLSSpec struct {
 
 	// caConfigMapName is the operator-namespace ConfigMap containing ca.crt
 	// for Envoy to verify this explicit serving certificate. Required only
-	// when the gateway is enabled.
+	// when the gateway is enabled. The operator-managed gateway CA ConfigMap
+	// name is reserved; name a separate partner-managed CA bundle.
 	// +kubebuilder:validation:MaxLength=253
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	// +kubebuilder:validation:XValidation:rule="self != 'hyperfleet-gateway-ca'",message="must not name the operator-managed gateway CA ConfigMap"
 	// +optional
 	CAConfigMapName string `json:"caConfigMapName,omitempty"`
 }

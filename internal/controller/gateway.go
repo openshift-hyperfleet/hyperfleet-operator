@@ -27,6 +27,7 @@ import (
 	admissionv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -50,7 +51,11 @@ const (
 type gatewayState struct {
 	readyForAPITLS bool
 	ready, pending bool
-	message        string
+	// routePresent marks a disable-path state where the owned HTTPRoute still
+	// exists after its deletion was issued: the component render must not
+	// restore the base API transport while the route still forwards to it.
+	routePresent bool
+	message      string
 }
 
 // Gateway image override environment names, shared by validation and startup.
@@ -96,10 +101,11 @@ func gatewayAPIPending(message string) gatewayState {
 	return gatewayState{readyForAPITLS: true, pending: true, message: message}
 }
 
+func gatewayRoutePending(message string) gatewayState {
+	return gatewayState{pending: true, routePresent: true, message: message}
+}
+
 func (r *HyperFleetConfigReconciler) reconcileGateway(ctx context.Context, cr *hyperfleetv1alpha1.HyperFleetConfig) (gatewayState, error) {
-	if len(r.GatewayWatchTypes) == 0 {
-		return gatewayPending("Run the gateway-capable setup and restart the manager if necessary"), nil
-	}
 	if !cr.Spec.GatewayEnabled() && cr.Spec.Bundle != hyperfleetv1alpha1.BundleCloudCAPI {
 		return gatewayState{}, nil
 	}
@@ -109,9 +115,31 @@ func (r *HyperFleetConfigReconciler) reconcileGateway(ctx context.Context, cr *h
 	}
 	c.AuthorinoImage, c.EnvoyImage = r.GatewayAuthorinoImage, r.GatewayEnvoyImage
 	if !cr.Spec.GatewayEnabled() {
+		// Cleanup must not depend on the complete watch set: pruning goes
+		// through the APIs that are still served, so a prerequisite API
+		// removed after startup cannot keep the removable operands behind.
 		return r.pruneGatewayRouting(ctx, cr, c.Identities(cr.Name))
 	}
+	if len(r.GatewayWatchTypes) == 0 {
+		return gatewayPending("Run the gateway-capable setup and restart the manager if necessary"), nil
+	}
 	return r.reconcileEnabledGateway(ctx, cr, c)
+}
+
+// withdrawRoute reports whether an incomplete or failed reconciliation must
+// withdraw a previously published route. A resource-version conflict means the
+// live object changed after the verified read, not that trust or readiness was
+// lost; the requeue re-verifies and re-applies while the last verified route
+// keeps serving.
+func withdrawRoute(publish bool, err error) bool {
+	if publish && err == nil {
+		return false
+	}
+	var status *apierrors.StatusError
+	if err != nil && errors.As(err, &status) && apierrors.IsConflict(status) {
+		return false
+	}
+	return true
 }
 
 func (r *HyperFleetConfigReconciler) reconcileEnabledGateway(ctx context.Context, cr *hyperfleetv1alpha1.HyperFleetConfig, c gateway.Component) (_ gatewayState, err error) {
@@ -120,13 +148,14 @@ func (r *HyperFleetConfigReconciler) reconcileEnabledGateway(ctx context.Context
 	// any failure or lost dependency must withdraw a previously published route.
 	var publish bool
 	defer func() {
-		if !publish || err != nil {
-			if route == nil {
-				route = c.Identities(cr.Name).Route
-			}
-			_, deleteErr := apply.DeleteOwnedObject(ctx, r.Client, r.APIReader, cr, route)
-			err = errors.Join(err, deleteErr)
+		if !withdrawRoute(publish, err) {
+			return
 		}
+		if route == nil {
+			route = c.Identities(cr.Name).Route
+		}
+		_, deleteErr := apply.DeleteOwnedObject(ctx, r.Client, r.APIReader, cr, route)
+		err = errors.Join(err, deleteErr)
 	}()
 	if ready, err := r.gatewayPrerequisitesReady(ctx); err != nil || !ready {
 		return gatewayPending("Gateway prerequisites are not ready; check the gateway setup"), err
@@ -196,12 +225,21 @@ func (r *HyperFleetConfigReconciler) applyGatewayObject(ctx context.Context, cr 
 }
 
 // pruneGatewayRouting withdraws the route and removes the gateway's control
-// objects. The generated TLS material is deliberately left in place: the API
-// and Sentinel pod templates still reference it until the base render
+// objects. The route is removed first and reported distinctly: the component
+// render must not restore the base API transport while the route still
+// forwards to it. The generated TLS material is deliberately left in place:
+// the API and Sentinel pod templates still reference it until the base render
 // replaces them, and pruneGatewayMaterial completes the removal afterwards.
 func (r *HyperFleetConfigReconciler) pruneGatewayRouting(ctx context.Context, cr *hyperfleetv1alpha1.HyperFleetConfig, o gateway.Operands) (gatewayState, error) {
+	pending, errs := r.deleteGatewayGroup(ctx, cr, []client.Object{o.Route})
+	if errs != nil {
+		return gatewayPending("Removing gateway operands"), errs
+	}
+	if pending {
+		return gatewayRoutePending("Removing the gateway API route"), nil
+	}
 	for _, group := range [][]client.Object{
-		{o.Route}, {o.AuthConfig}, {o.Authorino},
+		{o.AuthConfig}, {o.Authorino},
 		append(append([]client.Object{o.AuthorizationTLS, o.BackendTLS}, o.AccessPolicies...), o.Proxy...),
 	} {
 		pending, errs := r.deleteGatewayGroup(ctx, cr, group)

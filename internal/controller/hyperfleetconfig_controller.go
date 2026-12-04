@@ -175,7 +175,11 @@ func (r *HyperFleetConfigReconciler) Reconcile(ctx context.Context, req ctrl.Req
 	operandCR := cr.DeepCopy()
 	waitForGateway := false
 	bundle.SetAPIBaseURL(components, api.APIBaseURL(cr, r.OperatorNamespace))
-	if cr.Spec.GatewayEnabled() || len(r.GatewayWatchTypes) != 0 {
+	// Cloud CAPI always runs the gateway reconciliation, not only when the
+	// gateway is enabled or watches are registered: the disable path must
+	// prune owned operands through the APIs that are still served, even when
+	// a missing prerequisite API left the watch set empty at startup.
+	if cr.Spec.Bundle == hyperfleetv1alpha1.BundleCloudCAPI {
 		var stop bool
 		stop, waitForGateway, err = r.prepareGateway(ctx, cr, operandCR, components, &result)
 		if err != nil {
@@ -287,8 +291,9 @@ func (r *HyperFleetConfigReconciler) Reconcile(ctx context.Context, req ctrl.Req
 	// Complete the gateway removal now that the base render has replaced the
 	// API and Sentinel templates: the TLS material below stays mounted by any
 	// pod still running on the gateway configuration, and no replacement
-	// workload references it anymore.
-	if !cr.Spec.GatewayEnabled() && cr.Spec.Bundle == hyperfleetv1alpha1.BundleCloudCAPI && len(r.GatewayWatchTypes) != 0 {
+	// workload references it anymore. Like routing cleanup, this runs through
+	// the APIs that are still served, not only with registered watches.
+	if !cr.Spec.GatewayEnabled() && cr.Spec.Bundle == hyperfleetv1alpha1.BundleCloudCAPI {
 		if state, err := r.pruneGatewayMaterial(ctx, cr); err != nil {
 			return ctrl.Result{}, fmt.Errorf("prune gateway material: %w", err)
 		} else if state.pending {
@@ -311,7 +316,8 @@ func (r *HyperFleetConfigReconciler) Reconcile(ctx context.Context, req ctrl.Req
 // referenced database/TLS Secret re-triggers reconcile and rolls the pods.
 // prepareGateway runs the gateway reconciliation before the component render,
 // so disable and unsafe trust withdraw routing before the API can move back
-// to its base listener. It returns whether the reconcile must stop before the
+// to its base listener, and the base render waits for the owned route's
+// removal. It returns whether the reconcile must stop before the
 // component render, and whether the Sentinel render must wait for the verified
 // route; it also adjusts the effective CR the components render with.
 func (r *HyperFleetConfigReconciler) prepareGateway(ctx context.Context, cr, operandCR *hyperfleetv1alpha1.HyperFleetConfig, components []bundle.Component, result *ctrl.Result) (stop, waitForGateway bool, err error) {
@@ -323,19 +329,26 @@ func (r *HyperFleetConfigReconciler) prepareGateway(ctx context.Context, cr, ope
 	if state.pending {
 		log.V(1).Info("gateway reconciliation pending", "reason", state.message)
 		result.RequeueAfter = gatewayRetry
-		if len(r.GatewayWatchTypes) == 0 {
+		if cr.Spec.GatewayEnabled() && len(r.GatewayWatchTypes) == 0 {
 			// Watches cannot be registered until the manager restarts.
 			result.RequeueAfter = gatewayRefresh
 		}
-		// Pending cleanup on the disable path does not stop the reconcile:
-		// the route is already withdrawn, so the component render below
-		// restores direct API and Sentinel access without waiting for the
-		// rest of the gateway objects to disappear.
+		// Cleanup pending after the route is gone does not stop the
+		// reconcile: the component render below restores direct API and
+		// Sentinel access without waiting for the rest of the gateway
+		// objects to disappear.
 	}
 	if state.ready {
 		result.RequeueAfter = gatewayRefresh
 	}
 	if !cr.Spec.GatewayEnabled() {
+		// While the owned route still exists, keep the API and Sentinel on
+		// the gateway transport: the base render must not replace the
+		// listener the route still forwards to. A foreign finalizer can hold
+		// the route, delaying the disable rather than breaking it.
+		if state.routePresent {
+			return true, false, nil
+		}
 		return false, false, nil
 	}
 	// Leave both workloads untouched until TLS and authorization are ready.

@@ -142,6 +142,7 @@ var _ = Describe("HyperFleetConfig Controller", func() {
 			Client:            k8sClient,
 			Scheme:            k8sClient.Scheme(),
 			OperatorNamespace: operatorNamespace,
+			APIReader:         k8sClient,
 			APIImage:          apiImage,
 			SentinelImage:     sentinelImage,
 			BrokerInfo:        &sentinelcomponent.BrokerInfo{Type: sentinelcomponent.BrokerTypeRabbitMQ},
@@ -397,8 +398,9 @@ var _ = Describe("HyperFleetConfig Controller", func() {
 
 		By("reconciling with cleanup held")
 		// Each prune round completes one group: the first reconcile withdraws
-		// the route and rolls out the base configuration; the second issues
-		// the AuthConfig deletion, which the finalizer then holds open.
+		// the route and holds the base render; the second issues the
+		// AuthConfig deletion, which the finalizer then holds open while the
+		// base configuration rolls out.
 		doReconcile()
 		doReconcile()
 
@@ -420,6 +422,107 @@ var _ = Describe("HyperFleetConfig Controller", func() {
 		By("verifying the key material was removed after the base render")
 		Expect(errors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(caConfigMap), &corev1.ConfigMap{}))).To(BeTrue())
 		Expect(errors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(signingSecret), &corev1.Secret{}))).To(BeTrue())
+	})
+
+	It("prunes gateway operands when no gateway watches are registered", func() {
+		By("simulating a manager restarted after a prerequisite API was removed")
+		// No watch registration at all: previously this skipped gateway
+		// reconciliation entirely, leaving owned operands in place.
+		reconciler.APIReader = k8sClient
+
+		createDBSecret()
+		doReconcile()
+
+		By("installing gateway operands owned by the singleton")
+		cr := &hyperfleetv1alpha1.HyperFleetConfig{}
+		Expect(k8sClient.Get(ctx, typeNamespacedName, cr)).To(Succeed())
+		gw, err := bundle.GeneralGateway(cr.Spec.Bundle, operatorNamespace)
+		Expect(err).NotTo(HaveOccurred())
+		operands := gw.Identities(cr.Name)
+		route := operands.Route.(*unstructured.Unstructured)
+		authConfig := operands.AuthConfig.(*unstructured.Unstructured)
+		Expect(controllerutil.SetControllerReference(cr, route, k8sClient.Scheme())).To(Succeed())
+		Expect(controllerutil.SetControllerReference(cr, authConfig, k8sClient.Scheme())).To(Succeed())
+		Expect(k8sClient.Create(ctx, route)).To(Succeed())
+		Expect(k8sClient.Create(ctx, authConfig)).To(Succeed())
+
+		By("reconciling with no watches registered")
+		doReconcile()
+		doReconcile()
+
+		By("verifying the owned operands are gone")
+		liveRoute := &unstructured.Unstructured{}
+		liveRoute.SetGroupVersionKind(route.GetObjectKind().GroupVersionKind())
+		Expect(errors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(route), liveRoute))).To(BeTrue())
+		liveAuth := &unstructured.Unstructured{}
+		liveAuth.SetGroupVersionKind(authConfig.GetObjectKind().GroupVersionKind())
+		Eventually(func() bool {
+			return errors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(authConfig), liveAuth))
+		}).Should(BeTrue())
+	})
+
+	It("holds the base render until the owned route is gone", func() {
+		By("registering gateway watches for this spec")
+		savedWatches := reconciler.GatewayWatchTypes
+		DeferCleanup(func() { reconciler.GatewayWatchTypes = savedWatches })
+		reconciler.GatewayWatchTypes = []client.Object{&unstructured.Unstructured{}}
+		reconciler.APIReader = k8sClient
+
+		dbSecret := createDBSecret()
+
+		By("reconciling the base operands")
+		doReconcile()
+		apiKey := operandKey(apicomponent.ResourceName)
+		apiDeployment := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, apiKey, apiDeployment)).To(Succeed())
+		firstHash := apiDeployment.Spec.Template.Annotations[configHashAnnotation]
+
+		By("installing an owned route whose deletion a finalizer holds")
+		cr := &hyperfleetv1alpha1.HyperFleetConfig{}
+		Expect(k8sClient.Get(ctx, typeNamespacedName, cr)).To(Succeed())
+		gw, err := bundle.GeneralGateway(cr.Spec.Bundle, operatorNamespace)
+		Expect(err).NotTo(HaveOccurred())
+		route := gw.Identities(cr.Name).Route.(*unstructured.Unstructured)
+		Expect(controllerutil.SetControllerReference(cr, route, k8sClient.Scheme())).To(Succeed())
+		// A finalizer stands in for a foreign controller holding the route
+		// open after the deletion is issued.
+		route.SetFinalizers([]string{"hyperfleet.redhat.com/hold-cleanup"})
+		Expect(k8sClient.Create(ctx, route)).To(Succeed())
+		DeferCleanup(func() {
+			held := &unstructured.Unstructured{}
+			held.SetGroupVersionKind(route.GetObjectKind().GroupVersionKind())
+			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(route), held); err == nil {
+				held.SetFinalizers(nil)
+				Expect(k8sClient.Update(ctx, held)).To(Succeed())
+			}
+		})
+
+		By("rotating the database secret so the base render has new material to apply")
+		dbSecret.Data[apicomponent.SecretKeyDBPassword] = []byte("rotated-route-held")
+		Expect(k8sClient.Update(ctx, dbSecret)).To(Succeed())
+
+		By("reconciling while the route is held")
+		doReconcile()
+
+		By("verifying the route deletion is issued but held")
+		heldRoute := &unstructured.Unstructured{}
+		heldRoute.SetGroupVersionKind(route.GetObjectKind().GroupVersionKind())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(route), heldRoute)).To(Succeed())
+		Expect(heldRoute.GetDeletionTimestamp()).NotTo(BeNil())
+
+		By("verifying the base render did not replace the API transport")
+		Expect(k8sClient.Get(ctx, apiKey, apiDeployment)).To(Succeed())
+		Expect(apiDeployment.Spec.Template.Annotations[configHashAnnotation]).To(Equal(firstHash))
+
+		By("releasing the held route and reconciling again")
+		heldRoute.SetFinalizers(nil)
+		Expect(k8sClient.Update(ctx, heldRoute)).To(Succeed())
+		doReconcile()
+
+		By("verifying the route is gone and the base render rolled out")
+		Expect(errors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(route), heldRoute))).To(BeTrue())
+		Expect(k8sClient.Get(ctx, apiKey, apiDeployment)).To(Succeed())
+		Expect(apiDeployment.Spec.Template.Annotations[configHashAnnotation]).NotTo(Equal(firstHash))
 	})
 
 	It("recreates an operand after out-of-band deletion (drift self-heals)", func() {
@@ -1044,6 +1147,7 @@ var _ = Describe("HyperFleetConfig Controller", func() {
 			Client:            k8sClient,
 			Scheme:            k8sClient.Scheme(),
 			OperatorNamespace: "does-not-exist",
+			APIReader:         k8sClient,
 			APIImage:          apiImage,
 			SentinelImage:     sentinelImage,
 			BrokerInfo:        &sentinelcomponent.BrokerInfo{Type: sentinelcomponent.BrokerTypeRabbitMQ},

@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	hyperfleetv1alpha1 "github.com/openshift-hyperfleet/hyperfleet-operator/api/v1alpha1"
+	"github.com/openshift-hyperfleet/hyperfleet-operator/internal/component/gateway"
 )
 
 // Repeated fixture values are declared once as constants: goconst flags any
@@ -529,6 +530,18 @@ var _ = Describe("HyperFleetConfig CRD validation", func() {
 			err := k8sClient.Create(ctx, obj)
 			Expect(errors.IsInvalid(err)).To(BeTrue())
 			Expect(err.Error()).To(ContainSubstring("requires caConfigMapName"))
+		})
+
+		It("rejects the reserved gateway CA ConfigMap name", func() {
+			obj := validHyperFleetConfig()
+			obj.Spec.Gateway = &hyperfleetv1alpha1.GatewaySpec{Enabled: true}
+			obj.Spec.API.TLS = &hyperfleetv1alpha1.TLSSpec{
+				SecretRef:       hyperfleetv1alpha1.SecretReference{Name: "api-serving-tls"},
+				CAConfigMapName: gateway.CAName,
+			}
+			err := k8sClient.Create(ctx, obj)
+			Expect(errors.IsInvalid(err)).To(BeTrue())
+			Expect(err.Error()).To(ContainSubstring("gateway CA ConfigMap"))
 		})
 
 		DescribeTable("rejects hostnames that are not exact DNS names", func(host string) {
