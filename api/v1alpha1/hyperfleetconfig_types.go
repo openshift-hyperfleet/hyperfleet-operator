@@ -254,6 +254,14 @@ type TLSSpec struct {
 	//
 	// +kubebuilder:validation:Required
 	SecretRef SecretReference `json:"secretRef"`
+
+	// caConfigMapName is the operator-namespace ConfigMap containing ca.crt
+	// for Envoy to verify this explicit serving certificate. Required only
+	// when the gateway is enabled.
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	// +optional
+	CAConfigMapName string `json:"caConfigMapName,omitempty"`
 }
 
 // APISpec is the partner-facing configuration for the HyperFleet API component,
@@ -277,9 +285,25 @@ type APISpec struct {
 	Profile SizingProfile `json:"profile,omitempty"`
 }
 
+// GatewaySpec configures the internal general API gateway.
+type GatewaySpec struct {
+	// enabled activates the internal gateway. Omission leaves it disabled.
+	// +optional
+	Enabled bool `json:"enabled,omitempty"`
+
+	// publicHostname adds an exact Authorino host match without exposing the gateway.
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)+$`
+	// +kubebuilder:validation:XValidation:rule="!self.matches('^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$')",message="publicHostname must not be an IP address"
+	// +optional
+	PublicHostname string `json:"publicHostname,omitempty"`
+}
+
 // HyperFleetConfigSpec defines the desired state of HyperFleetConfig. It captures
 // partner intent only; internal machinery (broker, adapters, sentinel) is never
 // expressed here.
+// +kubebuilder:validation:XValidation:rule="!has(self.gateway) || !has(self.gateway.enabled) || !self.gateway.enabled || self.bundle == 'cloud-capi'",message="gateway is supported only for cloud-capi"
+// +kubebuilder:validation:XValidation:rule="!has(self.gateway) || !has(self.gateway.enabled) || !self.gateway.enabled || !has(self.api.tls) || has(self.api.tls.caConfigMapName)",message="gateway with explicit API TLS requires caConfigMapName"
 type HyperFleetConfigSpec struct {
 	// bundle selects one of the operator-internal bundle definitions. It is
 	// immutable after creation: switching deployments requires recreating the
@@ -298,6 +322,14 @@ type HyperFleetConfigSpec struct {
 	//
 	// +kubebuilder:validation:Required
 	Authentication AuthenticationSpec `json:"authentication"`
+
+	// gateway is optional and disabled by default.
+	// +optional
+	Gateway *GatewaySpec `json:"gateway,omitempty"`
+}
+
+func (s HyperFleetConfigSpec) GatewayEnabled() bool {
+	return s.Gateway != nil && s.Gateway.Enabled
 }
 
 // ComponentConditions is the observed health of a single bundle component,

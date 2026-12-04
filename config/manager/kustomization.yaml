@@ -30,6 +30,16 @@ patches:
     - op: replace
       path: /spec/template/spec/containers/0/image
       value: ${RELATED_IMAGE_HYPERFLEET_OPERATOR}
+    - op: add
+      path: /spec/template/spec/containers/0/env/-
+      value:
+        name: RELATED_IMAGE_HYPERFLEET_GATEWAY_AUTHORINO
+        value: ${RELATED_IMAGE_HYPERFLEET_GATEWAY_AUTHORINO}
+    - op: add
+      path: /spec/template/spec/containers/0/env/-
+      value:
+        name: RELATED_IMAGE_HYPERFLEET_GATEWAY_ENVOY
+        value: ${RELATED_IMAGE_HYPERFLEET_GATEWAY_ENVOY}
   target:
     kind: Deployment
     name: controller-manager

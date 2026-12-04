@@ -23,3 +23,21 @@ patches:
   target:
     kind: Deployment
     name: controller-manager
+- patch: |-
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: controller-manager
+    spec:
+      template:
+        spec:
+          containers:
+          - name: manager
+            env:
+            - name: RELATED_IMAGE_HYPERFLEET_GATEWAY_AUTHORINO
+              value: quay.io/kuadrant/authorino@sha256:7cd154fd67782980cdfc4d38e26778371344ffd77bf230ca884cebac96b4b8c1
+            - name: RELATED_IMAGE_HYPERFLEET_GATEWAY_ENVOY
+              value: docker.io/envoyproxy/envoy@sha256:1cac8b3a2f72d5a0918f54d7b49e68aae0b0ba325c2d50c8a9a3fff7a4d1f994
+  target:
+    kind: Deployment
+    name: controller-manager

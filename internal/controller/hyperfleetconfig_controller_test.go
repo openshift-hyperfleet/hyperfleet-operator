@@ -18,19 +18,25 @@ package controller
 
 import (
 	"context"
+	"fmt"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	dto "github.com/prometheus/client_model/go"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	hyperfleetv1alpha1 "github.com/openshift-hyperfleet/hyperfleet-operator/api/v1alpha1"
 	"github.com/openshift-hyperfleet/hyperfleet-operator/internal/bundle"
@@ -142,6 +148,27 @@ var _ = Describe("HyperFleetConfig Controller", func() {
 		}
 	})
 
+	// createDBSecret creates the referenced database secret and registers its
+	// cleanup; specs that rotate it update the returned object.
+	createDBSecret := func() *corev1.Secret {
+		GinkgoHelper()
+		dbSecret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: testDBSecretName, Namespace: operatorNamespace},
+			Data: map[string][]byte{
+				apicomponent.SecretKeyDBHost:     []byte("db.example.com"),
+				apicomponent.SecretKeyDBPort:     []byte("5432"),
+				apicomponent.SecretKeyDBName:     []byte("hyperfleet"),
+				apicomponent.SecretKeyDBUser:     []byte("hyperfleet"),
+				apicomponent.SecretKeyDBPassword: []byte("original"),
+			},
+		}
+		Expect(k8sClient.Create(ctx, dbSecret)).To(Succeed())
+		DeferCleanup(func(ctx context.Context) {
+			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, dbSecret))).To(Succeed())
+		})
+		return dbSecret
+	}
+
 	// doReconcile runs one reconcile of the singleton and asserts it succeeds.
 	doReconcile := func() {
 		GinkgoHelper()
@@ -229,6 +256,170 @@ var _ = Describe("HyperFleetConfig Controller", func() {
 		for _, rt := range sentinelResourceTypes {
 			Expect(k8sClient.Get(ctx, operandKey(sentinelcomponent.ResourceName(rt)), &appsv1.Deployment{})).To(Succeed())
 		}
+	})
+
+	It("does not start operands or publish partial component health while gateway preparation is pending", func() {
+		cr := &hyperfleetv1alpha1.HyperFleetConfig{}
+		Expect(k8sClient.Get(ctx, typeNamespacedName, cr)).To(Succeed())
+		cr.Spec.Gateway = &hyperfleetv1alpha1.GatewaySpec{Enabled: true}
+		Expect(k8sClient.Update(ctx, cr)).To(Succeed())
+
+		// This fixture has no gateway watches, so neither workload should start.
+		result, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: typeNamespacedName})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(Equal(gatewayRefresh))
+		Expect(errors.IsNotFound(k8sClient.Get(ctx, operandKey(apicomponent.ResourceName), &appsv1.Deployment{}))).To(BeTrue())
+		Expect(errors.IsNotFound(k8sClient.Get(ctx, operandKey(sentinelcomponent.ResourceName("clusters")), &appsv1.Deployment{}))).To(BeTrue())
+
+		Expect(k8sClient.Get(ctx, typeNamespacedName, cr)).To(Succeed())
+		Expect(cr.Status.Components).To(BeEmpty())
+		Expect(cr.Status.ObservedGeneration).To(BeZero())
+		Expect(meta.FindStatusCondition(cr.Status.Conditions, hyperfleetv1alpha1.ConditionAvailable)).To(BeNil())
+	})
+
+	DescribeTable("preserves the existing operands while gateway preparation is pending", func(existingTLS bool) {
+		cr := &hyperfleetv1alpha1.HyperFleetConfig{}
+		Expect(k8sClient.Get(ctx, typeNamespacedName, cr)).To(Succeed())
+		if existingTLS {
+			cr.Spec.API.TLS = &hyperfleetv1alpha1.TLSSpec{
+				SecretRef: hyperfleetv1alpha1.SecretReference{Name: "existing-api-cert"},
+			}
+			Expect(k8sClient.Update(ctx, cr)).To(Succeed())
+		}
+		doReconcile()
+		apiKey := operandKey(apicomponent.ResourceName)
+		sentinelKey := operandKey(sentinelcomponent.ResourceName("clusters"))
+		service, apiDeployment, sentinelDeployment := &corev1.Service{}, &appsv1.Deployment{}, &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, apiKey, service)).To(Succeed())
+		Expect(k8sClient.Get(ctx, apiKey, apiDeployment)).To(Succeed())
+		Expect(k8sClient.Get(ctx, sentinelKey, sentinelDeployment)).To(Succeed())
+
+		Expect(k8sClient.Get(ctx, typeNamespacedName, cr)).To(Succeed())
+		cr.Spec.Gateway = &hyperfleetv1alpha1.GatewaySpec{Enabled: true}
+		cr.Spec.API.TLS = nil // Request the generated certificate in both cases.
+		Expect(k8sClient.Update(ctx, cr)).To(Succeed())
+		doReconcile()
+
+		liveService, liveAPI, liveSentinel := &corev1.Service{}, &appsv1.Deployment{}, &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, apiKey, liveService)).To(Succeed())
+		Expect(k8sClient.Get(ctx, apiKey, liveAPI)).To(Succeed())
+		Expect(k8sClient.Get(ctx, sentinelKey, liveSentinel)).To(Succeed())
+		Expect(liveService.ResourceVersion).To(Equal(service.ResourceVersion))
+		Expect(liveAPI.ResourceVersion).To(Equal(apiDeployment.ResourceVersion))
+		Expect(liveSentinel.ResourceVersion).To(Equal(sentinelDeployment.ResourceVersion))
+	},
+		Entry("keeps a base HTTP API serving", false),
+		Entry("keeps an HTTPS API on its current certificate", true),
+	)
+
+	It("keeps the last complete applied-config digest while Sentinel is deferred", func() {
+		dbSecret := createDBSecret()
+
+		By("reconciling fully: the digest carries the complete configuration")
+		doReconcile()
+		complete := appliedConfigHash()
+
+		By("deferring Sentinel while gateway preparation is pending")
+		cr := &hyperfleetv1alpha1.HyperFleetConfig{}
+		Expect(k8sClient.Get(ctx, typeNamespacedName, cr)).To(Succeed())
+		cr.Spec.Gateway = &hyperfleetv1alpha1.GatewaySpec{Enabled: true}
+		Expect(k8sClient.Update(ctx, cr)).To(Succeed())
+		doReconcile()
+		// The pending reconcile skipped Sentinel, so the digest must not
+		// report a configuration no Sentinel has received.
+		Expect(appliedConfigHash()).To(Equal(complete))
+
+		By("restoring a full reconcile after a secret rotation: the digest changes")
+		Expect(k8sClient.Get(ctx, typeNamespacedName, cr)).To(Succeed())
+		cr.Spec.Gateway = nil
+		Expect(k8sClient.Update(ctx, cr)).To(Succeed())
+		Expect(k8sClient.Get(ctx, operandKey(testDBSecretName), dbSecret)).To(Succeed())
+		dbSecret.Data[apicomponent.SecretKeyDBPassword] = []byte("rotated-metric")
+		Expect(k8sClient.Update(ctx, dbSecret)).To(Succeed())
+		doReconcile()
+		Expect(appliedConfigHash()).NotTo(Equal(complete))
+	})
+
+	It("restores the base configuration while gateway cleanup is held pending", func() {
+		By("registering gateway watches for this spec")
+		savedWatches := reconciler.GatewayWatchTypes
+		DeferCleanup(func() { reconciler.GatewayWatchTypes = savedWatches })
+		reconciler.GatewayWatchTypes = []client.Object{&unstructured.Unstructured{}}
+		// Guarded gateway operand writes read live ownership through an
+		// uncached reader; k8sClient talks straight to the API server.
+		reconciler.APIReader = k8sClient
+
+		dbSecret := createDBSecret()
+
+		By("reconciling the base operands")
+		doReconcile()
+		apiKey := operandKey(apicomponent.ResourceName)
+		apiDeployment := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, apiKey, apiDeployment)).To(Succeed())
+		firstHash := apiDeployment.Spec.Template.Annotations[configHashAnnotation]
+
+		By("installing gateway operands owned by the singleton, with the AuthConfig held")
+		cr := &hyperfleetv1alpha1.HyperFleetConfig{}
+		Expect(k8sClient.Get(ctx, typeNamespacedName, cr)).To(Succeed())
+		gw, err := bundle.GeneralGateway(cr.Spec.Bundle, operatorNamespace)
+		Expect(err).NotTo(HaveOccurred())
+		operands := gw.Identities(cr.Name)
+		route := operands.Route.(*unstructured.Unstructured)
+		authConfig := operands.AuthConfig.(*unstructured.Unstructured)
+		Expect(controllerutil.SetControllerReference(cr, route, k8sClient.Scheme())).To(Succeed())
+		Expect(controllerutil.SetControllerReference(cr, authConfig, k8sClient.Scheme())).To(Succeed())
+		// A finalizer stands in for a stuck or slow controller: the AuthConfig
+		// deletion is issued but never completes, holding the cleanup open.
+		authConfig.SetFinalizers([]string{"hyperfleet.redhat.com/hold-cleanup"})
+		Expect(k8sClient.Create(ctx, route)).To(Succeed())
+		Expect(k8sClient.Create(ctx, authConfig)).To(Succeed())
+		DeferCleanup(func() {
+			held := &unstructured.Unstructured{}
+			held.SetGroupVersionKind(authConfig.GetObjectKind().GroupVersionKind())
+			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(authConfig), held); err == nil {
+				// Clearing the finalizer lets the API server finish the
+				// already-issued deletion.
+				held.SetFinalizers(nil)
+				Expect(k8sClient.Update(ctx, held)).To(Succeed())
+			}
+		})
+
+		caConfigMap := gatewayCAConfigMap(cr.Name, operatorNamespace, "c3R1Yg==")
+		signingSecret := gatewaySigningSecret(operatorNamespace)
+		Expect(controllerutil.SetControllerReference(cr, caConfigMap, k8sClient.Scheme())).To(Succeed())
+		Expect(controllerutil.SetControllerReference(cr, signingSecret, k8sClient.Scheme())).To(Succeed())
+		Expect(k8sClient.Create(ctx, caConfigMap)).To(Succeed())
+		Expect(k8sClient.Create(ctx, signingSecret)).To(Succeed())
+
+		By("rotating the database secret so the base render has new material to apply")
+		dbSecret.Data[apicomponent.SecretKeyDBPassword] = []byte("rotated-while-held")
+		Expect(k8sClient.Update(ctx, dbSecret)).To(Succeed())
+
+		By("reconciling with cleanup held")
+		// Each prune round completes one group: the first reconcile withdraws
+		// the route and rolls out the base configuration; the second issues
+		// the AuthConfig deletion, which the finalizer then holds open.
+		doReconcile()
+		doReconcile()
+
+		By("verifying the route was withdrawn")
+		liveRoute := &unstructured.Unstructured{}
+		liveRoute.SetGroupVersionKind(route.GetObjectKind().GroupVersionKind())
+		Expect(errors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(route), liveRoute))).To(BeTrue())
+
+		By("verifying the AuthConfig deletion is held by its finalizer")
+		heldAuth := &unstructured.Unstructured{}
+		heldAuth.SetGroupVersionKind(authConfig.GetObjectKind().GroupVersionKind())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(authConfig), heldAuth)).To(Succeed())
+		Expect(heldAuth.GetDeletionTimestamp()).NotTo(BeNil())
+
+		By("verifying the base render rolled out despite the pending cleanup")
+		Expect(k8sClient.Get(ctx, apiKey, apiDeployment)).To(Succeed())
+		Expect(apiDeployment.Spec.Template.Annotations[configHashAnnotation]).NotTo(Equal(firstHash))
+
+		By("verifying the key material was removed after the base render")
+		Expect(errors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(caConfigMap), &corev1.ConfigMap{}))).To(BeTrue())
+		Expect(errors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(signingSecret), &corev1.Secret{}))).To(BeTrue())
 	})
 
 	It("recreates an operand after out-of-band deletion (drift self-heals)", func() {
@@ -875,3 +1066,23 @@ var _ = Describe("HyperFleetConfig Controller", func() {
 			To(Equal(before))
 	})
 })
+
+// appliedConfigHash returns the hash label of the single series the
+// applied-config gauge currently holds.
+func appliedConfigHash() string {
+	ch := make(chan prometheus.Metric, 1)
+	metrics.AppliedConfig.Collect(ch)
+	m := <-ch
+	dtoMetric := &dto.Metric{}
+	if err := m.Write(dtoMetric); err != nil {
+		panic(err)
+	}
+	labels := dtoMetric.GetLabel()
+	for _, l := range labels {
+		if l.GetName() == "hash" {
+			return l.GetValue()
+		}
+	}
+	Fail(fmt.Sprintf("applied-config gauge has no hash label: %v", labels))
+	return ""
+}

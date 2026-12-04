@@ -512,6 +512,40 @@ var _ = Describe("HyperFleetConfig CRD validation", func() {
 		})
 	})
 
+	Context("optional gateway", func() {
+		It("accepts the opt-in with generated API TLS", func() {
+			obj := validHyperFleetConfig()
+			obj.Spec.Gateway = &hyperfleetv1alpha1.GatewaySpec{Enabled: true, PublicHostname: "gateway.example.test"}
+			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
+			DeferCleanup(deleteSingletonAndWait, ctx)
+		})
+
+		It("rejects an opt-in with explicit API TLS but no trust reference", func() {
+			obj := validHyperFleetConfig()
+			obj.Spec.Gateway = &hyperfleetv1alpha1.GatewaySpec{Enabled: true}
+			obj.Spec.API.TLS = &hyperfleetv1alpha1.TLSSpec{
+				SecretRef: hyperfleetv1alpha1.SecretReference{Name: "api-serving-tls"},
+			}
+			err := k8sClient.Create(ctx, obj)
+			Expect(errors.IsInvalid(err)).To(BeTrue())
+			Expect(err.Error()).To(ContainSubstring("requires caConfigMapName"))
+		})
+
+		DescribeTable("rejects hostnames that are not exact DNS names", func(host string) {
+			obj := validHyperFleetConfig()
+			obj.Spec.Gateway = &hyperfleetv1alpha1.GatewaySpec{Enabled: true, PublicHostname: host}
+			err := k8sClient.Create(ctx, obj)
+			Expect(errors.IsInvalid(err)).To(BeTrue())
+			Expect(err.Error()).To(ContainSubstring("publicHostname"))
+		},
+			Entry("wildcard", "*.example.test"),
+			Entry("URL", "https://gateway.example.test"),
+			Entry("explicit port", "gateway.example.test:443"),
+			Entry("IPv4", "192.0.2.1"),
+			Entry("single label", "gateway"),
+		)
+	})
+
 	Context("optional TLS", func() {
 		It("accepts a well-formed TLS secret reference", func() {
 			obj := validHyperFleetConfig()

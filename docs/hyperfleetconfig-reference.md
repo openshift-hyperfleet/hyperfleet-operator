@@ -11,6 +11,7 @@ The generated CRD remains the admission-time source of truth.
 - [Example](#example)
 - [Specification](#specification)
   - [TLS port advertisement](#tls-port-advertisement)
+  - [Gateway](#gateway)
   - [Referenced Secret contracts](#referenced-secret-contracts)
   - [Identity providers](#identity-providers)
   - [Tenant dimensions](#tenant-dimensions)
@@ -50,6 +51,7 @@ spec:
     tls:
       secretRef:
         name: hyperfleet-api-tls
+      caConfigMapName: hyperfleet-api-ca
     profile: small
   authentication:
     audience: hyperfleet-api
@@ -65,6 +67,9 @@ spec:
             value: ocid1.tenancy.oc1..aaaa
           compartment_id:
             claim: compartment_id
+  gateway:
+    enabled: true
+    publicHostname: api.example.com
 ```
 
 All referenced Secrets belong in the operator's namespace, not in a namespace
@@ -80,9 +85,10 @@ configuration can change it.
 | `spec.api.database` | Yes | None | External PostgreSQL configuration; the operator does not provision a database. |
 | `spec.api.database.secretRef` | Yes | None | Name-only reference to the database Secret in the operator namespace. |
 | `spec.api.database.secretRef.name` | Yes | None | DNS-1123 subdomain, 1 to 253 characters. |
-| `spec.api.tls` | No | No `server.tls` block; API serves plain HTTP | Optional API-serving TLS configuration. See [TLS port advertisement](#tls-port-advertisement). |
+| `spec.api.tls` | No | No `server.tls` block; API serves plain HTTP when the gateway is disabled | Optional API-serving TLS configuration. With the gateway enabled and `tls` unset, the operator generates API serving TLS from its internal CA. See [TLS port advertisement](#tls-port-advertisement). |
 | `spec.api.tls.secretRef` | Conditional | None | Required when `tls` is present; name-only reference in the operator namespace. |
 | `spec.api.tls.secretRef.name` | Conditional | None | DNS-1123 subdomain, 1 to 253 characters. |
+| `spec.api.tls.caConfigMapName` | Conditional | None | Required when the gateway is enabled and `tls` is set. DNS-1123 subdomain, 1 to 253 characters. See [gateway](#gateway). |
 | `spec.api.profile` | No | `small` | Mutable. Accepted values are `small`, `medium`, and `large`. See [current sizing limitation](#current-sizing-limitation). |
 | `spec.authentication` | Yes | None | Default audience and identity providers. No `enabled` switch. See [identity providers](#identity-providers). |
 | `spec.authentication.audience` | No | `hyperfleet-api` | Default audience, 1 to 253 chars when set. Defaults to `hyperfleet-api`. |
@@ -92,6 +98,9 @@ configuration can change it.
 | `spec.authentication.identityProviders[].tenantDimensions` | No | Bundle preset | Per-dimension source: exactly one of `claim` or `value`. A dimension not listed uses the bundle preset, which trusts the token claim of the same name; see [tenant dimensions](#tenant-dimensions). Dimension name `^[A-Za-z0-9._-]{1,63}$`. |
 | `spec.authentication.identityProviders[].tenantDimensions[dim].claim` | Conditional | None | Claim name, `^[A-Za-z0-9._-]+$`, 1 to 256 chars. |
 | `spec.authentication.identityProviders[].tenantDimensions[dim].value` | Conditional | None | Fixed value, `^[A-Za-z0-9._-]+$`, 1 to 255 chars. |
+| `spec.gateway` | No | None | Optional internal API gateway; admission rejects enabling it for bundles other than `cloud-capi`. See [gateway](#gateway). |
+| `spec.gateway.enabled` | No | `false` | Activates the internal gateway and its reconciliation. |
+| `spec.gateway.publicHostname` | No | None | Exact fully qualified DNS hostname, at least two labels, IP addresses rejected. Adds an authentication host match only; does not expose the gateway. |
 
 ### TLS port advertisement
 
@@ -101,8 +110,11 @@ operands advertise that: the API container port and the Service port are named
 Kubernetes-aware proxies and service meshes route to the listener as TLS.
 Clients must call the API Service with `https://` in that case; a plaintext
 request fails with `Client sent an HTTP request to an HTTPS server`. With
-`spec.api.tls` unset, the ports keep their `http` names and no `appProtocol` is
-set, leaving plain-HTTP routing unchanged.
+`spec.api.tls` unset and the gateway disabled, the ports keep their `http`
+names and no `appProtocol` is set, leaving plain-HTTP routing unchanged. With
+the gateway enabled and `spec.api.tls` unset, the operator generates API
+serving TLS from its internal CA and the ports and `appProtocol` follow the
+TLS form.
 
 Certificate hostname requirements: the Sentinels reach the API at its
 in-cluster Service DNS name, so the certificate in the `tls.secretRef` Secret
@@ -116,7 +128,50 @@ way to load and trust a custom CA, so with a private-CA-issued certificate the
 Sentinel-to-API HTTPS connection fails certificate verification. Until
 Sentinel support for trusting a custom CA lands and is wired into the
 operator, `spec.api.tls` with a private CA is usable only for clients that
-already trust that CA.
+already trust that CA. Gateway-enabled installs are not affected for
+operator-managed Sentinel: it is routed through the gateway, whose certificate
+the shipped Sentinel trusts via the operator CA, and the partner CA is then
+used only for the gateway's backend verification of the API
+(`caConfigMapName`).
+
+### Gateway
+
+`spec.gateway` is optional, disabled by default, and can be enabled only on the
+`cloud-capi` bundle. Enabling it deploys the internal API gateway — Envoy
+Gateway resources, Authorino, and the rendered `AuthConfig` — behind a
+generated in-cluster Service, `hyperfleet-gateway.<operator-namespace>.svc`,
+serving HTTPS on port 443. Operator-managed Sentinel is routed through the
+gateway with ServiceAccount authentication and the operator CA. With the
+gateway disabled, the install is unchanged: Sentinel keeps its direct API URL
+and no gateway operands exist.
+
+- **Prerequisites:** the shared gateway controllers and custom resource
+  definitions (Envoy Gateway, the Authorino operator, cert-manager) are
+  installed by the gateway-capable install flow (`make deploy
+  GATEWAY_PREREQUISITES=true`, or the documented OLM pre-install step), not by
+  the running manager. A base install missing them must rerun that flow before
+  enabling the gateway; the install flow rolls the manager when it adds APIs
+  that were absent at startup. An enabled CR on a manager without the gateway
+  watches reports the required installer or restart action instead of
+  partially reconciling.
+- **API TLS:** with `spec.api.tls` unset, the operator generates API serving
+  TLS from its internal CA and the gateway verifies it. With `spec.api.tls`
+  set, admission additionally requires `caConfigMapName`, and the gateway
+  verifies the API certificate against that CA bundle and the API Service DNS
+  name. Missing or unusable CA configuration withdraws the API route; the
+  gateway never falls back to plaintext, system trust, or the installation CA
+  for an explicit override. A wrong CA or a certificate without the Service
+  DNS name fails backend verification.
+- **`publicHostname`:** adds the exact hostname to the authentication host
+  match alongside the internal Service names. It accepts a fully qualified
+  DNS hostname only (at least two labels; no wildcard, IP address, URL, or
+  port). It does not expose the gateway: no public listener, Service, route,
+  or certificate is created from it; public exposure is separate work
+  (HYPERFLEET-1536).
+- **Disable and status:** setting `enabled: false` or removing `gateway`
+  prunes only installation-owned gateway operands; shared prerequisites and
+  partner Secrets and ConfigMaps are retained. The gateway currently
+  publishes no entry in `status.components`.
 
 ### Referenced Secret contracts
 
@@ -150,10 +205,12 @@ off. It declares the default audience and the accepted identity providers:
   bundle preset, which reads the token's claim as is (see
   [tenant dimensions](#tenant-dimensions)).
 
-These fields are validated at admission but not enforced yet: the API itself
-runs without JWT validation, so listing an identity provider does not yet
-authenticate API requests. HYPERFLEET-1534 consumes this configuration and
-turns enforcement on.
+These fields are validated at admission. Enforcement happens at the gateway:
+with `spec.gateway.enabled: true`, requests routed through the gateway are
+authenticated against the listed issuers and receive a signed wristband. The
+API itself does not yet validate tokens, so requests that bypass the gateway
+and call the API Service directly are not authenticated until API-side
+enforcement lands (HYPERFLEET-1950).
 
 ### Tenant dimensions
 

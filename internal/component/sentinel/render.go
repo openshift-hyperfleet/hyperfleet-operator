@@ -105,6 +105,20 @@ func containerSecurityContext() *corev1.SecurityContext {
 	}
 }
 
+func mountGatewayCA(dep *appsv1.Deployment, configMap string) {
+	const volume, dir, key = "gateway-ca", "/etc/hyperfleet-gateway-ca", "ca.crt"
+	pod := &dep.Spec.Template.Spec
+	pod.Volumes = append(pod.Volumes, corev1.Volume{
+		Name: volume, VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+			LocalObjectReference: corev1.LocalObjectReference{Name: configMap},
+			Items:                []corev1.KeyToPath{{Key: key, Path: key}},
+		}},
+	})
+	container := &pod.Containers[0]
+	container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{Name: volume, MountPath: dir, ReadOnly: true})
+	container.Env = append(container.Env, corev1.EnvVar{Name: "SSL_CERT_FILE", Value: dir + "/" + key})
+}
+
 // deployment builds a resource type's Sentinel Deployment. For RabbitMQ the
 // broker URL comes from a Secret-sourced env var; Google Pub/Sub authenticates
 // via Workload Identity and needs no credential. The config-hash pod-template
