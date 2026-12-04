@@ -165,6 +165,20 @@ sample only after replacing its example values with reachable dependencies.
 See [Component Install Tracker](component-install-tracker.md) for latest
 requirements regarding installation of operator.
 
+### Gateway prerequisite bootstrap (development)
+
+Select the connected test cluster in your kubeconfig and use an installer authorized to create shared controllers, custom resource definitions, admission resources, and their access grants.
+
+```sh
+make deploy GATEWAY_PREREQUISITES=true
+```
+
+The command verifies the [pinned manifests](../config/gateway-prerequisites/README.md), installs missing prerequisites, and waits for readiness before deploying the operator. It does not enable or expose the gateway. The bootstrap runs only on Kubernetes 1.33–1.36, the window qualified for the pinned prerequisites, independent of the base operator's support floor.
+
+- **Retry:** Rerun an interrupted bootstrap. Compatible prerequisites are reused unchanged. Fix partial or incompatible prerequisite sets installed by another tool through their original installer.
+- **Restart:** The opt-in deploy restarts an existing manager when needed. If you install prerequisites separately, restart the manager so it can watch the gateway resources.
+- **Default deploy and removal:** Plain `make deploy` skips bootstrap and may restart the manager after an opt-in deploy. `make undeploy` leaves shared prerequisites in place.
+
 ## End-to-end tests
 
 ### E2E - Kind
@@ -186,6 +200,17 @@ The test suite runs to completion or failure. On completion the Kind cluster get
 
 ```sh
 make destroy-kind-cluster KIND_CLUSTER=hyperfleet-operator-dev
+```
+
+Use the separate gateway scenario to test the opt-in install on a clean
+disposable Kind cluster. It leaves cert-manager installation to the gateway
+bootstrap, then verifies workload readiness, drift repair, route recreation,
+generated Envoy Deployment recreation, and garbage collection while shared
+prerequisites remain installed.
+Point `KUBECONFIG` at the dedicated cluster's file:
+
+```sh
+make test-e2e-gateway-kind KIND_CLUSTER=hyperfleet-gateway-dev
 ```
 
 ### E2E - CI

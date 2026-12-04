@@ -30,6 +30,7 @@ import (
 	hyperfleetv1alpha1 "github.com/openshift-hyperfleet/hyperfleet-operator/api/v1alpha1"
 	"github.com/openshift-hyperfleet/hyperfleet-operator/internal/component"
 	"github.com/openshift-hyperfleet/hyperfleet-operator/internal/component/api"
+	"github.com/openshift-hyperfleet/hyperfleet-operator/internal/component/gateway"
 	"github.com/openshift-hyperfleet/hyperfleet-operator/internal/component/sentinel"
 )
 
@@ -191,6 +192,32 @@ func SetAPIBaseURL(components []Component, url string) {
 	for _, c := range components {
 		if sc, ok := c.(*sentinel.Component); ok {
 			sc.APIBaseURL = url
+		}
+	}
+}
+
+// GeneralGateway returns the optional cloud component and derives the caller
+// allowlist from the same bundle entities that produce Sentinel workloads.
+func GeneralGateway(b hyperfleetv1alpha1.BundleType, namespace string) (gateway.Component, error) {
+	// The handover requires this subject but does not provision it. The operator
+	// namespace must restrict ServiceAccount creation and token issuance to trusted callers.
+	const e2eRunnerServiceAccount = "hyperfleet-e2e-runner"
+	if b != hyperfleetv1alpha1.BundleCloudCAPI {
+		return gateway.Component{}, fmt.Errorf("bundle %q does not support the general gateway", b)
+	}
+	accounts := make([]string, 0, len(CloudCAPIEntities)+1)
+	for _, entity := range CloudCAPIEntities {
+		accounts = append(accounts, sentinel.ResourceName(entity.Plural))
+	}
+	accounts = append(accounts, e2eRunnerServiceAccount)
+	return gateway.Component{Namespace: namespace, APIService: api.ResourceName, APIPort: api.ServicePort, MachineSAs: accounts}, nil
+}
+
+func SetGatewayTransport(components []Component, namespace string) {
+	SetAPIBaseURL(components, gateway.URL(namespace))
+	for _, c := range components {
+		if sc, ok := c.(*sentinel.Component); ok {
+			sc.GatewayCAConfigMap = gateway.CAName
 		}
 	}
 }

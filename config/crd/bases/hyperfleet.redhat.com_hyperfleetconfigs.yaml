@@ -109,6 +109,18 @@ spec:
                       tls optionally configures TLS for the API endpoint. When omitted, the
                       operator applies its default serving configuration.
                     properties:
+                      caConfigMapName:
+                        description: |-
+                          caConfigMapName is the operator-namespace ConfigMap containing ca.crt
+                          for Envoy to verify this explicit serving certificate. Required only
+                          when the gateway is enabled. The operator-managed gateway CA ConfigMap
+                          name is reserved; name a separate partner-managed CA bundle.
+                        maxLength: 253
+                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                        type: string
+                        x-kubernetes-validations:
+                        - message: must not name the operator-managed gateway CA ConfigMap
+                          rule: self != 'hyperfleet-gateway-ca'
                       secretRef:
                         description: |-
                           secretRef references a kubernetes.io/tls Secret (providing tls.crt and
@@ -251,11 +263,35 @@ spec:
                 x-kubernetes-validations:
                 - message: bundle is immutable
                   rule: self == oldSelf
+              gateway:
+                description: gateway is optional and disabled by default.
+                properties:
+                  enabled:
+                    description: enabled activates the internal gateway. Omission
+                      leaves it disabled.
+                    type: boolean
+                  publicHostname:
+                    description: publicHostname adds an exact Authorino host match
+                      without exposing the gateway.
+                    maxLength: 253
+                    pattern: ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)+$
+                    type: string
+                    x-kubernetes-validations:
+                    - message: publicHostname must not be an IP address
+                      rule: '!self.matches(''^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$'')'
+                type: object
             required:
             - api
             - authentication
             - bundle
             type: object
+            x-kubernetes-validations:
+            - message: gateway is supported only for cloud-capi
+              rule: '!has(self.gateway) || !has(self.gateway.enabled) || !self.gateway.enabled
+                || self.bundle == ''cloud-capi'''
+            - message: gateway with explicit API TLS requires caConfigMapName
+              rule: '!has(self.gateway) || !has(self.gateway.enabled) || !self.gateway.enabled
+                || !has(self.api.tls) || has(self.api.tls.caConfigMapName)'
           status:
             description: |-
               HyperFleetConfigStatus defines the observed state of HyperFleetConfig. It is
