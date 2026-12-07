@@ -26,6 +26,7 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/yaml"
 
 	hyperfleetv1alpha1 "github.com/openshift-hyperfleet/hyperfleet-operator/api/v1alpha1"
 	"github.com/openshift-hyperfleet/hyperfleet-operator/internal/component"
@@ -309,6 +310,63 @@ func TestRenderDeploymentGooglePubSub(t *testing.T) {
 	g.Expect(cm.Data[BrokerConfigFileKey]).To(ContainSubstring("type: googlepubsub"))
 	g.Expect(cm.Data[BrokerConfigFileKey]).To(ContainSubstring("project_id: test-project"))
 	g.Expect(cm.Data[BrokerConfigFileKey]).NotTo(ContainSubstring("rabbitmq"))
+}
+
+func TestRenderGatewayTrust(t *testing.T) {
+	const caConfigMap = "hyperfleet-gateway-ca"
+	for _, tc := range []struct {
+		name     string
+		ca       string
+		baseURL  string
+		wantFile string
+	}{
+		{name: "direct", baseURL: testHttpAPIBaseURL},
+		{name: "gateway", ca: caConfigMap, baseURL: "https://hyperfleet-gateway.hyperfleet-system.svc:443", wantFile: "/etc/hyperfleet-gateway-ca/ca.crt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			c := New(testOptions(BrokerTypeGooglePubSub))
+			c.APIBaseURL, c.GatewayCAConfigMap = tc.baseURL, tc.ca
+			objs, err := c.Render(t.Context(), testCR())
+			g.Expect(err).NotTo(HaveOccurred())
+
+			cm := findConfigMap(objs, ConfigMapName(testClustersRt))
+			g.Expect(cm).NotTo(BeNil())
+			var config struct {
+				Clients struct {
+					API map[string]any `json:"hyperfleet_api"`
+				} `json:"clients"`
+			}
+			g.Expect(yaml.Unmarshal([]byte(cm.Data[ConfigFileKey]), &config)).To(Succeed())
+			g.Expect(config.Clients.API).To(HaveKeyWithValue("base_url", tc.baseURL))
+
+			dep := findDeployment(objs, ResourceName(testClustersRt))
+			g.Expect(dep).NotTo(BeNil())
+			pod := dep.Spec.Template.Spec
+			g.Expect(pod.Containers).To(HaveLen(1))
+			container := pod.Containers[0]
+			for _, env := range container.Env {
+				g.Expect(env.Name).NotTo(Equal("SSL_CERT_FILE"))
+			}
+			if tc.ca == "" {
+				g.Expect(config.Clients.API).NotTo(HaveKey("ca_file"))
+				for _, volume := range pod.Volumes {
+					g.Expect(volume.Name).NotTo(Equal("gateway-ca"))
+				}
+				return
+			}
+			g.Expect(config.Clients.API).To(HaveKeyWithValue("ca_file", tc.wantFile))
+			g.Expect(pod.Volumes).To(ContainElement(corev1.Volume{
+				Name: "gateway-ca", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+					LocalObjectReference: corev1.LocalObjectReference{Name: caConfigMap},
+					Items:                []corev1.KeyToPath{{Key: "ca.crt", Path: "ca.crt"}},
+				}},
+			}))
+			g.Expect(container.VolumeMounts).To(ContainElement(corev1.VolumeMount{
+				Name: "gateway-ca", MountPath: "/etc/hyperfleet-gateway-ca", ReadOnly: true,
+			}))
+		})
+	}
 }
 
 func TestRenderErrorsOnUnknownBrokerType(t *testing.T) {

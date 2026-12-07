@@ -122,17 +122,11 @@ must be valid for `hyperfleet-api.<operator-namespace>.svc`. A certificate
 whose SANs do not include that name fails TLS verification in the Sentinel
 clients.
 
-Known limitation (see HYPERFLEET-1678): the API certificate is commonly issued
-by a private CA (for example, cert-manager). The Sentinels currently have no
-way to load and trust a custom CA, so with a private-CA-issued certificate the
-Sentinel-to-API HTTPS connection fails certificate verification. Until
-Sentinel support for trusting a custom CA lands and is wired into the
-operator, `spec.api.tls` with a private CA is usable only for clients that
-already trust that CA. Gateway-enabled installs are not affected for
-operator-managed Sentinel: it is routed through the gateway, whose certificate
-the shipped Sentinel trusts via the operator CA, and the partner CA is then
-used only for the gateway's backend verification of the API
-(`caConfigMapName`).
+With the gateway disabled, the operator does not configure custom CA trust for
+Sentinel's direct API connection. Sentinel cannot verify a private-CA-issued
+API certificate unless that CA is already trusted by the image. With the
+gateway enabled, the partner CA (`caConfigMapName`) is used only for the
+gateway's backend verification of the API.
 
 ### Gateway
 
@@ -145,15 +139,18 @@ gateway with ServiceAccount authentication and the operator CA. With the
 gateway disabled, the install is unchanged: Sentinel keeps its direct API URL
 and no gateway operands exist.
 
+Sentinel loads the mounted gateway CA at startup and adds it only to its API
+client's trust pool. Broker and other connections keep their default trust.
+
 - **Prerequisites:** the shared gateway controllers and custom resource
   definitions (Envoy Gateway, the Authorino operator, cert-manager) are
   installed by the gateway-capable install flow (`make deploy
   GATEWAY_PREREQUISITES=true`, or the documented OLM pre-install step), not by
   the running manager. A base install missing them must rerun that flow before
   enabling the gateway; the install flow rolls the manager when it adds APIs
-  that were absent at startup. An enabled CR on a manager without the gateway
-  watches reports the required installer or restart action instead of
-  partially reconciling. Disabling the gateway still prunes the operands it
+  that were absent at startup. If the gateway is enabled but its watches are
+  missing, the manager logs the installer or restart action at info level and
+  leaves the workloads unchanged. Disabling the gateway still prunes the operands it
   owns through the APIs that remain served, so a prerequisite API removed
   after startup does not block cleanup of the rest.
 - **API TLS:** with `spec.api.tls` unset, the operator generates API serving

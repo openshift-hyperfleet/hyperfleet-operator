@@ -83,6 +83,7 @@ type hyperfleetAPIClientConfig struct {
 	BaseURL string      `json:"base_url"`
 	Version string      `json:"version"`
 	Timeout string      `json:"timeout"`
+	CAFile  string      `json:"ca_file,omitempty"`
 	Auth    *authConfig `json:"auth,omitempty"`
 }
 
@@ -162,6 +163,10 @@ func renderConfig(in configInput) (string, error) {
 			Scheme:        scheme,
 			TokenCacheTTL: "30s",
 		},
+	}
+	if in.ThroughGateway {
+		// Sentinel reads the CA at startup and adds it only to the API client's trust pool.
+		APIClientConfig.CAFile = gatewayCAPath
 	}
 
 	msgDecision, err := constructMessageDecision(in.ResourceType)

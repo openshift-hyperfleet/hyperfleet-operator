@@ -55,6 +55,11 @@ const (
 
 	brokerSecretEnv = "BROKER_RABBITMQ_URL"
 	brokerConfigEnv = "BROKER_CONFIG_FILE"
+
+	gatewayCAVolume = "gateway-ca"
+	gatewayCADir    = "/etc/hyperfleet-gateway-ca"
+	gatewayCAKey    = "ca.crt"
+	gatewayCAPath   = gatewayCADir + "/" + gatewayCAKey
 )
 
 // ResourceName is the metadata.name of a resource type's non-ConfigMap operands.
@@ -106,17 +111,15 @@ func containerSecurityContext() *corev1.SecurityContext {
 }
 
 func mountGatewayCA(dep *appsv1.Deployment, configMap string) {
-	const volume, dir, key = "gateway-ca", "/etc/hyperfleet-gateway-ca", "ca.crt"
 	pod := &dep.Spec.Template.Spec
 	pod.Volumes = append(pod.Volumes, corev1.Volume{
-		Name: volume, VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+		Name: gatewayCAVolume, VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
 			LocalObjectReference: corev1.LocalObjectReference{Name: configMap},
-			Items:                []corev1.KeyToPath{{Key: key, Path: key}},
+			Items:                []corev1.KeyToPath{{Key: gatewayCAKey, Path: gatewayCAKey}},
 		}},
 	})
 	container := &pod.Containers[0]
-	container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{Name: volume, MountPath: dir, ReadOnly: true})
-	container.Env = append(container.Env, corev1.EnvVar{Name: "SSL_CERT_FILE", Value: dir + "/" + key})
+	container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{Name: gatewayCAVolume, MountPath: gatewayCADir, ReadOnly: true})
 }
 
 // deployment builds a resource type's Sentinel Deployment. For RabbitMQ the

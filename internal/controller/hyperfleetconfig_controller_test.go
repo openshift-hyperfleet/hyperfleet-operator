@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 
@@ -37,6 +38,8 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	hyperfleetv1alpha1 "github.com/openshift-hyperfleet/hyperfleet-operator/api/v1alpha1"
 	"github.com/openshift-hyperfleet/hyperfleet-operator/internal/bundle"
@@ -266,9 +269,12 @@ var _ = Describe("HyperFleetConfig Controller", func() {
 		Expect(k8sClient.Update(ctx, cr)).To(Succeed())
 
 		// This fixture has no gateway watches, so neither workload should start.
-		result, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: typeNamespacedName})
+		var logs bytes.Buffer
+		logCtx := logf.IntoContext(ctx, zap.New(zap.WriteTo(&logs)))
+		result, err := reconciler.Reconcile(logCtx, ctrl.Request{NamespacedName: typeNamespacedName})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.RequeueAfter).To(Equal(gatewayRefresh))
+		Expect(logs.String()).To(ContainSubstring("Run the gateway-capable setup and restart the manager if necessary"))
 		Expect(errors.IsNotFound(k8sClient.Get(ctx, operandKey(apicomponent.ResourceName), &appsv1.Deployment{}))).To(BeTrue())
 		Expect(errors.IsNotFound(k8sClient.Get(ctx, operandKey(sentinelcomponent.ResourceName("clusters")), &appsv1.Deployment{}))).To(BeTrue())
 

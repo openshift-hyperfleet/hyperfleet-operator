@@ -309,11 +309,6 @@ func (r *HyperFleetConfigReconciler) Reconcile(ctx context.Context, req ctrl.Req
 	return result, nil
 }
 
-// SetupWithManager sets up the controller with the Manager. It watches the
-// HyperFleetConfig and every operand type it owns, so an out-of-band change to
-// any operand re-invokes Reconcile and the desired state is re-applied. It also
-// watches Secrets (which it references but does not own) so a rotation of a
-// referenced database/TLS Secret re-triggers reconcile and rolls the pods.
 // prepareGateway runs the gateway reconciliation before the component render,
 // so disable and unsafe trust withdraw routing before the API can move back
 // to its base listener, and the base render waits for the owned route's
@@ -327,11 +322,13 @@ func (r *HyperFleetConfigReconciler) prepareGateway(ctx context.Context, cr, ope
 		return false, false, err
 	}
 	if state.pending {
-		log.V(1).Info("gateway reconciliation pending", "reason", state.message)
-		result.RequeueAfter = gatewayRetry
 		if cr.Spec.GatewayEnabled() && len(r.GatewayWatchTypes) == 0 {
 			// Watches cannot be registered until the manager restarts.
+			log.Info("gateway reconciliation pending", "reason", state.message)
 			result.RequeueAfter = gatewayRefresh
+		} else {
+			log.V(1).Info("gateway reconciliation pending", "reason", state.message)
+			result.RequeueAfter = gatewayRetry
 		}
 		// Cleanup pending after the route is gone does not stop the
 		// reconcile: the component render below restores direct API and
@@ -364,6 +361,9 @@ func (r *HyperFleetConfigReconciler) prepareGateway(ctx context.Context, cr, ope
 	return false, !state.ready, nil
 }
 
+// SetupWithManager registers the HyperFleetConfig and owned-operand watches.
+// It also watches referenced Secrets so reconciliation can roll workloads
+// whose database or TLS material has changed.
 func (r *HyperFleetConfigReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	controllerBuilder := ctrl.NewControllerManagedBy(mgr).
 		For(&hyperfleetv1alpha1.HyperFleetConfig{})
