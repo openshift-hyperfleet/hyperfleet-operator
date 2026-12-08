@@ -24,9 +24,5 @@ repos:
     hooks:
       - id: trailing-whitespace
         args: [--markdown-linebreak-ext=md]
-        # Preserve the exact bytes of checksum-pinned manifests.
-        exclude: ^config/gateway-prerequisites/.*\.yaml$
       - id: end-of-file-fixer
-        exclude: ^config/gateway-prerequisites/.*\.yaml$
       - id: check-added-large-files
-        exclude: ^config/gateway-prerequisites/(cert-manager|envoy-gateway)\.yaml$

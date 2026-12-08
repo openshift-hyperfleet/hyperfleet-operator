@@ -32,7 +32,6 @@ import (
 
 var (
 	kindMode                      bool
-	gatewayKind                   bool
 	skipCertManagerInstall        bool
 	kindOperatorImg               string
 	isCertManagerAlreadyInstalled bool = false
@@ -42,7 +41,6 @@ var (
 func init() {
 	flag.BoolVar(&kindMode, "kind-mode", false,
 		"build the manager image and load it into the Kind cluster before running the suite")
-	flag.BoolVar(&gatewayKind, "gateway-kind", false, "enable the clean Kind gateway installation scenario")
 	flag.StringVar(&kindOperatorImg, "kind-operator-img", "localhost/hyperfleet-operator:dev-local",
 		"name of the operator image to use for testing")
 	flag.BoolVar(&skipCertManagerInstall, "skip-cert-manager-install", false,
@@ -64,10 +62,6 @@ func TestE2E(t *testing.T) {
 }
 
 var _ = BeforeSuite(func() {
-	if gatewayKind {
-		Expect(kindMode && skipCertManagerInstall).To(BeTrue(),
-			"gateway-kind requires kind mode with the suite cert-manager installation disabled")
-	}
 	if kindMode {
 		By("building the operator image")
 		provider := os.Getenv("KIND_EXPERIMENTAL_PROVIDER")

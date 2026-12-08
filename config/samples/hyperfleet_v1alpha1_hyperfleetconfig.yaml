@@ -19,15 +19,6 @@ spec:
         name: hyperfleet-db
     # profile is a sizing hint. One of: small (default), medium, large.
     profile: small
-    # tls is optional. With the gateway enabled and tls unset, the operator
-    # generates API serving TLS from its internal CA. With tls set and the
-    # gateway enabled, caConfigMapName is also required: a ConfigMap in the
-    # operator namespace holding a PEM CA bundle in data["ca.crt"], used to
-    # verify the API serving certificate.
-    # tls:
-    #   secretRef:
-    #     name: hyperfleet-api-tls
-    #   caConfigMapName: hyperfleet-api-ca
   # authentication declares audience and identity providers. Required.
   authentication:
     audience: hyperfleet-api
@@ -47,16 +38,3 @@ spec:
             value: ocid1.tenancy.oc1..aaaa
           compartment_id:
             claim: compartment_id
-  # gateway is optional and disabled by default; this sample keeps the base
-  # install behavior. Enabling it deploys the internal API gateway (Envoy
-  # Gateway, Authorino) behind an in-cluster HTTPS Service and routes
-  # operator-managed Sentinel through it. Supported only with the cloud-capi
-  # bundle; the shared gateway prerequisites must be installed by the
-  # gateway-capable install flow before enabling it. See
-  # docs/hyperfleetconfig-reference.md#gateway.
-  # gateway:
-  #   enabled: true
-  #   # publicHostname optionally adds an exact host match for authentication.
-  #   # It must be a fully qualified DNS hostname (no wildcard, IP address,
-  #   # URL, or port) and does not expose the gateway publicly.
-  #   publicHostname: api.example.com

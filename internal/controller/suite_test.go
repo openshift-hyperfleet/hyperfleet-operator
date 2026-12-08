@@ -17,11 +17,7 @@ limitations under the License.
 package controller
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -29,10 +25,9 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -72,16 +67,9 @@ var _ = BeforeSuite(func() {
 
 	// +kubebuilder:scaffold:scheme
 
-	By("booting test environment")
-	crdDirs := make([]string, 0, 2)
-	crdDirs = append(crdDirs, filepath.Join("..", "..", "config", "crd", "bases"))
-	// The vendored gateway prerequisite manifests carry the CRDs the gateway
-	// prune paths exercise; extract them so envtest serves those APIs.
-	gatewayCRDs, err := extractGatewayCRDs()
-	Expect(err).NotTo(HaveOccurred())
-	crdDirs = append(crdDirs, gatewayCRDs)
+	By("bootstrapping test environment")
 	testEnv = &envtest.Environment{
-		CRDDirectoryPaths:     crdDirs,
+		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "config", "crd", "bases")},
 		ErrorIfCRDPathMissing: true,
 	}
 
@@ -107,47 +95,6 @@ var _ = AfterSuite(func() {
 	Expect(err).NotTo(HaveOccurred())
 })
 
-// extractGatewayCRDs writes every CustomResourceDefinition document from the
-// vendored gateway prerequisite manifests into a temporary directory, one CRD
-// per file, so envtest can serve the gateway APIs.
-func extractGatewayCRDs() (string, error) {
-	dir, err := os.MkdirTemp("", "gateway-crds")
-	if err != nil {
-		return "", err
-	}
-	for _, manifest := range []string{"envoy-gateway.yaml", "authorino.yaml", "cert-manager.yaml"} {
-		data, err := os.ReadFile(filepath.Join("..", "..", "config", "gateway-prerequisites", manifest))
-		if err != nil {
-			return "", err
-		}
-		decoder := utilyaml.NewYAMLOrJSONDecoder(bytes.NewReader(data), 4096)
-		for {
-			var doc map[string]any
-			if err := decoder.Decode(&doc); err != nil {
-				if errors.Is(err, io.EOF) {
-					break
-				}
-				return "", err
-			}
-			if doc == nil || doc["kind"] != "CustomResourceDefinition" {
-				continue
-			}
-			name, _ := doc["metadata"].(map[string]any)["name"].(string)
-			if name == "" {
-				continue
-			}
-			out, err := json.Marshal(doc)
-			if err != nil {
-				return "", err
-			}
-			if err := os.WriteFile(filepath.Join(dir, name+".json"), out, 0o600); err != nil {
-				return "", err
-			}
-		}
-	}
-	return dir, nil
-}
-
 // deleteSingletonAndWait removes the "cluster" singleton and blocks until the
 // API server confirms it is gone, so each spec starts from a clean slate. Specs
 // schedule it via DeferCleanup immediately after a successful Create (both the
@@ -162,14 +109,14 @@ func deleteSingletonAndWait(ctx context.Context) {
 	obj := &hyperfleetv1alpha1.HyperFleetConfig{
 		ObjectMeta: metav1.ObjectMeta{Name: hyperfleetv1alpha1.SingletonName},
 	}
-	if err := k8sClient.Delete(ctx, obj); err != nil && !apierrors.IsNotFound(err) {
+	if err := k8sClient.Delete(ctx, obj); err != nil && !errors.IsNotFound(err) {
 		Expect(err).NotTo(HaveOccurred())
 	}
 	Eventually(func() bool {
 		err := k8sClient.Get(ctx,
 			types.NamespacedName{Name: hyperfleetv1alpha1.SingletonName},
 			&hyperfleetv1alpha1.HyperFleetConfig{})
-		return apierrors.IsNotFound(err)
+		return errors.IsNotFound(err)
 	}).Should(BeTrue())
 }
 

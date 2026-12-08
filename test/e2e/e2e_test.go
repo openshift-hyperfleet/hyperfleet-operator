@@ -24,7 +24,6 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	_ "embed"
-	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -38,7 +37,6 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	hyperfleetv1alpha1 "github.com/openshift-hyperfleet/hyperfleet-operator/api/v1alpha1"
 	"github.com/openshift-hyperfleet/hyperfleet-operator/test/utils"
 )
 
@@ -86,117 +84,6 @@ const (
 var secureMetricsCurlCommand string
 
 const cleanupTimeout = 30 * time.Second
-
-var _ = Describe("gateway-capable first install", Label("gateway-kind"), func() {
-	It("bootstraps, reconciles, and garbage collects the gateway", func(ctx SpecContext) {
-		if !gatewayKind {
-			Skip("gateway-kind is an opt-in test on a disposable clean cluster")
-		}
-		const (
-			route             = "httproute/hyperfleet-gateway"
-			signer            = "secret/hyperfleet-wristband-signing-key"
-			listenerTLS       = "secret/hyperfleet-gateway-listener-tls"
-			gatewayCRD        = "crd/gateways.gateway.networking.k8s.io"
-			gatewayDeployment = "deployment/hyperfleet-gateway"
-		)
-		kubectl := func(args ...string) (string, error) {
-			return utils.Run(exec.CommandContext(ctx, "kubectl", append([]string{"-n", namespace}, args...)...))
-		}
-		must := func(args ...string) string {
-			out, err := kubectl(args...)
-			Expect(err).NotTo(HaveOccurred())
-			return strings.TrimSpace(out)
-		}
-		uid := func(resource string) (string, error) {
-			return kubectl("get", resource, "--ignore-not-found", "-o", "jsonpath={.metadata.uid}")
-		}
-		deleteAndWaitForReplacement := func(resource, oldUID string) {
-			GinkgoHelper()
-			must(deleteVerb, resource, "--timeout=60s")
-			Eventually(ctx, uid).WithArguments(resource).WithTimeout(2*time.Minute).
-				Should(And(Not(BeEmpty()), Not(Equal(oldUID))), "%s was not recreated", resource)
-		}
-
-		By("bootstrapping before the first manager starts, with no preinstalled dependencies")
-		cluster := os.Getenv("KIND_CLUSTER")
-		Expect(cluster).NotTo(BeEmpty())
-		Expect(must("config", "current-context")).To(Equal("kind-" + cluster))
-		Expect(must("get", "ns", namespace, "--ignore-not-found", "-o", "name")).To(BeEmpty())
-		definitions := []string{gatewayCRD, "crd/certificates.cert-manager.io", "crd/authconfigs.authorino.kuadrant.io"}
-		for _, crd := range definitions {
-			Expect(must("get", crd, "--ignore-not-found", "-o", "name")).To(BeEmpty())
-		}
-		_, err := utils.Run(exec.CommandContext(ctx, "make", "deploy", "GATEWAY_PREREQUISITES=true", "BROKER_TYPE=rabbitmq",
-			"RELATED_IMAGE_HYPERFLEET_OPERATOR="+kindOperatorImg))
-		Expect(err).NotTo(HaveOccurred())
-		must("rollout", "status", "deployment/"+serviceAccountName, "--timeout=3m")
-		must("wait", "--for=condition=Accepted", "gatewayclass/hyperfleet", "--timeout=60s")
-		sharedUID := must("get", gatewayCRD, "-o", "jsonpath={.metadata.uid}")
-		Expect(sharedUID).NotTo(BeEmpty())
-
-		By("applying one gateway-enabled config and waiting for real workloads")
-		must("apply", "-f", "test/e2e/postgres.yaml", "-f", "test/e2e/rabbitmq.yaml")
-		must("rollout", "status", "deployment/"+postgresOperandName, "--timeout=3m")
-		must("rollout", "status", "deployment/"+rabbitmqOperandName, "--timeout=3m")
-		must("create", "secret", "generic", postgresSecretName, "--from-literal=db.host="+postgresOperandName,
-			"--from-literal=db.port=5432", "--from-literal=db.name=hyperfleet", "--from-literal=db.user=hyperfleet",
-			"--from-literal=db.password=password")
-		var cr hyperfleetv1alpha1.HyperFleetConfig
-		fixture := must("create", "--dry-run=client", "-f", "test/e2e/hyperfleetconfig.yaml", "-o", "json")
-		Expect(json.Unmarshal([]byte(fixture), &cr)).To(Succeed())
-		cr.Spec.Gateway = &hyperfleetv1alpha1.GatewaySpec{Enabled: true}
-		// This lifecycle test uses Kubernetes ServiceAccount auth only.
-		Expect(cr.Spec.Authentication.IdentityProviders).NotTo(BeEmpty())
-		cr.Spec.Authentication.IdentityProviders[0].Issuer = "https://issuer.invalid"
-		payload, err := json.Marshal(cr)
-		Expect(err).NotTo(HaveOccurred())
-		cmd := exec.CommandContext(ctx, "kubectl", "create", "-f", "-")
-		cmd.Stdin = strings.NewReader(string(payload))
-		_, err = utils.Run(cmd)
-		Expect(err).NotTo(HaveOccurred())
-		must("wait", "--for=condition=Available", "hyperfleetconfig/cluster", "--timeout=5m")
-		must("wait", "--for=condition=Programmed", "gateway/hyperfleet-gateway", "--timeout=60s")
-		must("rollout", "status", "deployment/hyperfleet-sentinel-clusters", "--timeout=2m")
-		const gatewayStatus = `jsonpath={.status.components[?(@.name=="gateway")].name}`
-		Expect(must("get", "hyperfleetconfig/cluster", "-o", gatewayStatus)).To(BeEmpty())
-		for _, resource := range []string{listenerTLS, signer} {
-			Expect(must("get", resource, "-o", "name")).NotTo(BeEmpty())
-		}
-
-		By("repairing drift in the owned route without replacing it")
-		const backendPort = "jsonpath={.spec.rules[0].backendRefs[0].port}"
-		originalPort := must("get", route, "-o", backendPort)
-		Expect(originalPort).NotTo(BeEmpty())
-		originalRoute, err := uid(route)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(originalRoute).NotTo(BeEmpty())
-		must("patch", route, "--type=json", "-p", `[{"op":"replace","path":"/spec/rules/0/backendRefs/0/port","value":1}]`)
-		Eventually(ctx, kubectl).WithArguments("get", route, "-o", backendPort).
-			WithTimeout(2 * time.Minute).Should(Equal(originalPort))
-		Expect(uid(route)).To(Equal(originalRoute))
-
-		By("deleting an owned route and waiting for its replacement")
-		deleteAndWaitForReplacement(route, originalRoute)
-		must("wait", "--for=jsonpath={.status.parents[0].conditions[?(@.type==\"Accepted\")].status}=True", route,
-			"--timeout=2m")
-
-		By("verifying Envoy Gateway recreates its generated Deployment")
-		originalDeployment, err := uid(gatewayDeployment)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(originalDeployment).NotTo(BeEmpty())
-		deleteAndWaitForReplacement(gatewayDeployment, originalDeployment)
-		must("rollout", "status", gatewayDeployment, "--timeout=2m")
-
-		By("deleting the CR and waiting for owned operands and generated children without removing shared prerequisites")
-		must("delete", "hyperfleetconfig/cluster", "--timeout=2m")
-		for _, resource := range []string{route, "gateway/hyperfleet-gateway", gatewayDeployment,
-			"authconfig/hyperfleet-auth", "authorino/authorino", "deployment/authorino", listenerTLS, signer} {
-			Eventually(ctx, uid).WithArguments(resource).WithTimeout(2*time.Minute).Should(BeEmpty(), "%s remains", resource)
-		}
-		Expect(must("get", gatewayCRD, "-o", "jsonpath={.metadata.uid}")).To(Equal(sharedUID))
-		must("wait", "--for=condition=Accepted", "gatewayclass/hyperfleet", "--timeout=30s")
-	}, SpecTimeout(15*time.Minute))
-})
 
 var _ = Describe("hyperfleet-operator", Ordered, func() {
 	var controllerPodName string

@@ -25,7 +25,6 @@ import (
 
 	hyperfleetv1alpha1 "github.com/openshift-hyperfleet/hyperfleet-operator/api/v1alpha1"
 	"github.com/openshift-hyperfleet/hyperfleet-operator/internal/component/api"
-	"github.com/openshift-hyperfleet/hyperfleet-operator/internal/component/gateway"
 	"github.com/openshift-hyperfleet/hyperfleet-operator/internal/component/sentinel"
 )
 
@@ -117,41 +116,6 @@ func TestResolveOnPremAgentErrors(t *testing.T) {
 	comps, err := Resolve(hyperfleetv1alpha1.BundleOnPremAgent, testConfig)
 	g.Expect(err).To(HaveOccurred())
 	g.Expect(comps).To(BeNil())
-}
-
-func TestGeneralGatewayMatchesBundleSentinels(t *testing.T) {
-	g := NewWithT(t)
-	ns := testConfig.Namespace
-	const cloud = hyperfleetv1alpha1.BundleCloudCAPI
-	base, err := Resolve(cloud, testConfig)
-	g.Expect(err).NotTo(HaveOccurred())
-	SetAPIBaseURL(base, "http://hyperfleet-api."+ns+".svc")
-	enabled, err := Resolve(cloud, testConfig)
-	g.Expect(err).NotTo(HaveOccurred())
-	SetGatewayTransport(enabled, ns)
-
-	general, err := GeneralGateway(cloud, ns)
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(general.Namespace).To(Equal(ns))
-	g.Expect(general.APIService).To(Equal(api.ResourceName))
-	g.Expect(general.APIPort).To(BeEquivalentTo(api.ServicePort))
-	g.Expect(GeneralGateway(hyperfleetv1alpha1.BundleOnPremAgent, ns)).Error().To(HaveOccurred())
-
-	accounts := make([]string, 0, len(enabled))
-	accounts = append(accounts, "hyperfleet-e2e-runner")
-	for i, comp := range enabled {
-		if sc, ok := comp.(*sentinel.Component); ok {
-			accounts = append(accounts, sc.Rollout().DeploymentName)
-			g.Expect(sc.APIBaseURL).To(Equal("https://hyperfleet-gateway." + ns + ".svc:443"))
-			g.Expect(sc.GatewayCAConfigMap).To(Equal(gateway.CAName))
-			direct := base[i].(*sentinel.Component)
-			g.Expect(direct.APIBaseURL).To(HavePrefix("http://hyperfleet-api."))
-			g.Expect(direct.GatewayCAConfigMap).To(BeEmpty())
-		} else {
-			g.Expect(comp).To(Equal(base[i]), "gateway transport must only change Sentinel")
-		}
-	}
-	g.Expect(general.MachineSAs).To(ConsistOf(accounts))
 }
 
 // TestEveryComponentReportsConditions is the implementation-time enforcement

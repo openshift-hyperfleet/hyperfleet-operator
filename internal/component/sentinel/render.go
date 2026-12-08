@@ -55,11 +55,6 @@ const (
 
 	brokerSecretEnv = "BROKER_RABBITMQ_URL"
 	brokerConfigEnv = "BROKER_CONFIG_FILE"
-
-	gatewayCAVolume = "gateway-ca"
-	gatewayCADir    = "/etc/hyperfleet-gateway-ca"
-	gatewayCAKey    = "ca.crt"
-	gatewayCAPath   = gatewayCADir + "/" + gatewayCAKey
 )
 
 // ResourceName is the metadata.name of a resource type's non-ConfigMap operands.
@@ -108,18 +103,6 @@ func containerSecurityContext() *corev1.SecurityContext {
 		Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
 		SeccompProfile:           &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 	}
-}
-
-func mountGatewayCA(dep *appsv1.Deployment, configMap string) {
-	pod := &dep.Spec.Template.Spec
-	pod.Volumes = append(pod.Volumes, corev1.Volume{
-		Name: gatewayCAVolume, VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
-			LocalObjectReference: corev1.LocalObjectReference{Name: configMap},
-			Items:                []corev1.KeyToPath{{Key: gatewayCAKey, Path: gatewayCAKey}},
-		}},
-	})
-	container := &pod.Containers[0]
-	container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{Name: gatewayCAVolume, MountPath: gatewayCADir, ReadOnly: true})
 }
 
 // deployment builds a resource type's Sentinel Deployment. For RabbitMQ the

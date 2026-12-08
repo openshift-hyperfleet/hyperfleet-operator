@@ -40,8 +40,7 @@ type Options struct {
 	// ResourceType is the plural resource type this instance watches.
 	ResourceType string
 	// APIBaseURL is the base URL of the API component this instance talks to.
-	APIBaseURL         string
-	GatewayCAConfigMap string
+	APIBaseURL string
 	// BrokerInfo carries the selected message broker type and its
 	// settings (the Google Pub/Sub project ID when the type is
 	// googlepubsub). Read once from environment variables in main.go and
@@ -106,11 +105,10 @@ func (c *Component) Render(_ context.Context, cr *hyperfleetv1alpha1.HyperFleetC
 	}
 
 	configYAML, err := renderConfig(configInput{
-		ResourceType:   c.ResourceType,
-		HasParent:      c.ParentKind != "",
-		APIBaseURL:     c.APIBaseURL,
-		ThroughGateway: c.GatewayCAConfigMap != "",
-		BrokerTopic:    brokerTopic(c.Namespace, c.ResourceType),
+		ResourceType: c.ResourceType,
+		HasParent:    c.ParentKind != "",
+		APIBaseURL:   c.APIBaseURL,
+		BrokerTopic:  brokerTopic(c.Namespace, c.ResourceType),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("render sentinel config for %q: %w", c.ResourceType, err)
@@ -120,16 +118,12 @@ func (c *Component) Render(_ context.Context, cr *hyperfleetv1alpha1.HyperFleetC
 		return nil, fmt.Errorf("render sentinel broker config for %q: %w", c.ResourceType, err)
 	}
 
-	dep := deployment(cr, c.Image, c.Namespace, c.ResourceType, c.BrokerInfo.Type)
-	if c.GatewayCAConfigMap != "" {
-		mountGatewayCA(dep, c.GatewayCAConfigMap)
-	}
 	return []client.Object{
 		serviceAccount(cr.Name, c.Namespace, c.ResourceType),
 		configMap(cr.Name, c.Namespace, c.ResourceType, configYAML),
 		brokerConfigMap(cr.Name, c.Namespace, c.ResourceType, brokerYAML),
 		networkPolicy(cr.Name, c.Namespace, c.ResourceType),
-		dep,
+		deployment(cr, c.Image, c.Namespace, c.ResourceType, c.BrokerInfo.Type),
 	}, nil
 }
 

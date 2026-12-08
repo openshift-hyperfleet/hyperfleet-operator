@@ -35,8 +35,6 @@ RUN mkdir -p /workdir/bundle
 RUN cat manifests.yaml | operator-sdk generate bundle -q --version ${BUNDLE_VERSION} \
       --channels=${CHANNELS} --default-channel=${DEFAULT_CHANNEL} \
       --package=hyperfleet-operator && \
-    ./related-images-validator -csv bundle/manifests/*.clusterserviceversion.yaml \
-      -supplement-from config/manifests/bases/hyperfleet-operator.clusterserviceversion.yaml && \
     operator-sdk bundle validate ./bundle --select-optional name=operatorhubv2
 
 ARG VALIDATE_RELATED_IMAGES=true

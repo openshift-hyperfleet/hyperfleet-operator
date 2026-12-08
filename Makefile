@@ -144,15 +144,10 @@ pre-e2e-checks: ## Check for required environment variables and files for e2e te
 # Within test-e2e-kind, --skip-cert-manager-install=false; enable only when a compatible
 # cert-manager is already present.
 SKIP_CERT_MANAGER_INSTALL ?= false
-E2E_KIND_FLAGS ?=
 .PHONY: test-e2e-kind
 test-e2e-kind: setup-kind-cluster manifests generate fmt vet pre-e2e-checks ## Run the e2e tests in a kind-cluster
-	KIND_CLUSTER=$(KIND_CLUSTER) $(GO) test ./test/e2e/ -v -ginkgo.v --kind-mode=true --skip-cert-manager-install=$(SKIP_CERT_MANAGER_INSTALL) $(E2E_KIND_FLAGS)
+	KIND_CLUSTER=$(KIND_CLUSTER) $(GO) test ./test/e2e/ -v -ginkgo.v --kind-mode=true --skip-cert-manager-install=$(SKIP_CERT_MANAGER_INSTALL)
 	$(MAKE) destroy-kind-cluster KIND_CLUSTER=$(KIND_CLUSTER)
-
-.PHONY: test-e2e-gateway-kind
-test-e2e-gateway-kind: ## Run the clean gateway install and lifecycle e2e test in a disposable kind cluster
-	$(MAKE) test-e2e-kind SKIP_CERT_MANAGER_INSTALL=true E2E_KIND_FLAGS='-timeout=25m --gateway-kind=true -ginkgo.label-filter=gateway-kind'
 
 # Requires KUBECONFIG pointing at a cluster where the operator is already
 # running (e.g. installed via operator-sdk run bundle). The bundle install
@@ -260,8 +255,6 @@ OPERATOR_IMG ?= $(IMG_REGISTRY)/$(IMG_NAME):$(IMG_TAG)
 export RELATED_IMAGE_HYPERFLEET_OPERATOR ?= $(OPERATOR_IMG)
 export RELATED_IMAGE_HYPERFLEET_API ?= quay.io/redhat-services-prod/hyperfleet-tenant/hyperfleet/hyperfleet-api:latest
 export RELATED_IMAGE_HYPERFLEET_SENTINEL ?= quay.io/redhat-services-prod/hyperfleet-tenant/hyperfleet/hyperfleet-sentinel:latest
-export RELATED_IMAGE_HYPERFLEET_GATEWAY_AUTHORINO ?= quay.io/kuadrant/authorino@sha256:7cd154fd67782980cdfc4d38e26778371344ffd77bf230ca884cebac96b4b8c1
-export RELATED_IMAGE_HYPERFLEET_GATEWAY_ENVOY ?= docker.io/envoyproxy/envoy@sha256:1cac8b3a2f72d5a0918f54d7b49e68aae0b0ba325c2d50c8a9a3fff7a4d1f994
 # Sentinel broker backend: rabbitmq (the operator's default, no extra settings) or
 # googlepubsub, which also needs BROKER_GOOGLEPUBSUB_PROJECT_ID. Only googlepubsub
 # adds broker variables to the operator Deployment (config/overlays/googlepubsub).
@@ -355,20 +348,7 @@ uninstall: manifests ## Uninstall operator CRDs, preserving registration records
 
 .PHONY: deploy
 deploy: build-deployer ## Deploy controller to the K8s cluster specified in ~/.kube/config.
-ifeq ($(GATEWAY_PREREQUISITES),true)
-	@test "$(words $(KUBECTL))" = 1 || { echo 'For gateway bootstrap, set KUBECTL to an executable and select the target via KUBECONFIG.' >&2; exit 1; }
-	@set -eu; rendered=$$(mktemp); trap 'rm -f "$$rendered"' EXIT; \
-		$(KUBECTL) config view --minify --flatten --raw | \
-			$(GO) run $(GOFLAGS) ./cmd/gateway-prerequisites --operator-manifest=dist/install.yaml > "$$rendered"; \
-		$(KUBECTL) apply -f "$$rendered"
-else
 	@$(KUBECTL) apply -f dist/install.yaml
-endif
-
-.PHONY: gateway-prerequisites
-gateway-prerequisites: ## Bootstrap shared gateway controllers without installing the HyperFleet operator.
-	@test "$(words $(KUBECTL))" = 1 || { echo 'For gateway bootstrap, set KUBECTL to an executable and select the target via KUBECONFIG.' >&2; exit 1; }
-	@$(KUBECTL) config view --minify --flatten --raw | $(GO) run $(GOFLAGS) ./cmd/gateway-prerequisites
 
 .PHONY: undeploy
 undeploy: ## Undeploy controller, preserving the registration CRD and records. Call with ignore-not-found=true to ignore missing resources.

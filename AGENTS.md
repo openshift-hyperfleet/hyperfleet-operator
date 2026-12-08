@@ -108,10 +108,3 @@ Secret data in fixtures or diagnostics. Do not modify OLM artifacts, tool pins,
 or dependency versions incidentally while editing guidance. Use `OWNERS` for
 review routing and distinguish local verification, CI results, and live-cluster
 acceptance in PR evidence.
-
-`config/gateway-prerequisites/` holds customized, checksum-pinned snapshots of
-pinned upstream manifests, not editable configuration. Never edit them in
-place, even for small fixes: intentional changes follow the [snapshot update
-process](config/gateway-prerequisites/README.md) — new upstream pin, patch and
-image-inventory review, and a checksum update in
-`cmd/gateway-prerequisites/main.go` in the same change.

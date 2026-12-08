@@ -34,7 +34,6 @@ import (
 const (
 	api            = "api"
 	deploymentKind = "Deployment"
-	configMapKind  = "ConfigMap"
 	testNamespace  = "hyperfleet-system"
 )
 
@@ -213,7 +212,7 @@ func TestObjectAppliesWithoutStampingAnOwner(t *testing.T) {
 
 	newConfigMap := func(name string) *corev1.ConfigMap {
 		return &corev1.ConfigMap{
-			TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: configMapKind},
+			TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace},
 			Data:       map[string]string{"key": "value"},
 		}

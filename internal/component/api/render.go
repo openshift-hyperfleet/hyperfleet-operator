@@ -72,8 +72,7 @@ const (
 	portNameHTTPS   = "https"
 	portNameHealth  = "health"
 	portNameMetrics = "metrics"
-	ServicePort     = 8000
-	portHTTP        = ServicePort
+	portHTTP        = 8000
 	portHealth      = 8080
 	portMetrics     = 9090
 

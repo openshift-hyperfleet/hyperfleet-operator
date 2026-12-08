@@ -17,7 +17,6 @@ limitations under the License.
 package main
 
 import (
-	"context"
 	"crypto/tls"
 	"flag"
 	"fmt"
@@ -26,7 +25,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"time"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
@@ -34,12 +32,9 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
-	apiextensionsclient "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset/typed/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
-	"k8s.io/client-go/discovery"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
-	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/certwatcher"
@@ -236,13 +231,7 @@ func main() {
 			"namespace", operatorNamespace)
 	}
 
-	cfg := ctrl.GetConfigOrDie()
-	gatewayWatches, err := discoverGatewayWatches(cfg)
-	if err != nil {
-		setupLog.Error(err, "unable to check gateway watch APIs")
-		os.Exit(1)
-	}
-	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
+	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
 		Scheme:                 scheme,
 		Metrics:                metricsServerOptions,
 		WebhookServer:          webhookServer,
@@ -258,7 +247,7 @@ func main() {
 		// lockstep with the name-limited RBAC markers in
 		// internal/registrationpolicy/controller.go.
 		Cache: cache.Options{
-			ByObject: cacheByObject(operatorNamespace, gatewayWatches...),
+			ByObject: cacheByObject(operatorNamespace),
 		},
 		// LeaderElectionReleaseOnCancel defines if the leader should step down voluntarily
 		// when the Manager ends. This requires the binary to immediately end when the
@@ -315,26 +304,14 @@ func main() {
 		os.Exit(1)
 	}
 
-	gatewayAuthorinoImage := os.Getenv("RELATED_IMAGE_HYPERFLEET_GATEWAY_AUTHORINO")
-	gatewayEnvoyImage := os.Getenv("RELATED_IMAGE_HYPERFLEET_GATEWAY_ENVOY")
-	if os.Getenv("HYPERFLEET_GATEWAY_ALLOW_UNPINNED_IMAGES") != "true" {
-		if err := controller.ValidateGatewayImageOverrides(gatewayAuthorinoImage, gatewayEnvoyImage); err != nil {
-			setupLog.Error(err, "invalid gateway image override")
-			os.Exit(1)
-		}
-	}
-
 	if err := (&controller.HyperFleetConfigReconciler{
-		Client:                mgr.GetClient(),
-		APIReader:             mgr.GetAPIReader(),
-		Scheme:                mgr.GetScheme(),
-		OperatorNamespace:     operatorNamespace,
-		APIImage:              apiImage,
-		SentinelImage:         sentinelImage,
-		BrokerInfo:            brokerInfo,
-		GatewayWatchTypes:     gatewayWatches,
-		GatewayAuthorinoImage: gatewayAuthorinoImage,
-		GatewayEnvoyImage:     gatewayEnvoyImage,
+		Client:            mgr.GetClient(),
+		APIReader:         mgr.GetAPIReader(),
+		Scheme:            mgr.GetScheme(),
+		OperatorNamespace: operatorNamespace,
+		APIImage:          apiImage,
+		SentinelImage:     sentinelImage,
+		BrokerInfo:        brokerInfo,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "HyperFleetConfig")
 		os.Exit(1)
@@ -419,49 +396,19 @@ func main() {
 	}
 }
 
-func discoverGatewayWatches(cfg *rest.Config) ([]client.Object, error) {
-	const (
-		requestTimeout  = 5 * time.Second
-		discoveryBudget = 20 * time.Second
-	)
-	probe := rest.CopyConfig(cfg)
-	probe.Timeout = requestTimeout
-	disc, err := discovery.NewDiscoveryClientForConfig(probe)
-	if err != nil {
-		return nil, err
-	}
-	crds, err := apiextensionsclient.NewForConfig(probe)
-	if err != nil {
-		return nil, err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), discoveryBudget)
-	defer cancel()
-	objects, missing, err := controller.DiscoverGatewayWatches(ctx, disc, crds.CustomResourceDefinitions())
-	if err != nil {
-		return nil, err
-	}
-	if len(missing) > 0 {
-		setupLog.Info("Gateway watches disabled; install gateway prerequisites and restart the manager to enable them",
-			"missing_apis", missing)
-	} else {
-		setupLog.Info("Gateway APIs available; registering namespaced watches", "count", len(objects))
-	}
-	return objects, nil
-}
-
 // cacheByObject scopes the namespaced operand informers to the operator
 // namespace and the registration policy informers to their named objects.
-func cacheByObject(operatorNamespace string, gatewayTypes ...client.Object) map[client.Object]cache.ByObject {
-	byObject := namespacedCacheByObject(operatorNamespace, gatewayTypes...)
+func cacheByObject(operatorNamespace string) map[client.Object]cache.ByObject {
+	byObject := namespacedCacheByObject(operatorNamespace)
 	maps.Copy(byObject, registrationpolicy.CacheByObject())
 	return byObject
 }
 
-func namespacedCacheByObject(operatorNamespace string, gatewayTypes ...client.Object) map[client.Object]cache.ByObject {
+func namespacedCacheByObject(operatorNamespace string) map[client.Object]cache.ByObject {
 	byObject := map[client.Object]cache.ByObject{
 		&corev1.Secret{}: {Namespaces: map[string]cache.Config{operatorNamespace: {}}},
 	}
-	for _, operandType := range controller.NamespacedOperandTypes(gatewayTypes...) {
+	for _, operandType := range controller.NamespacedOperandTypes() {
 		byObject[operandType] = cache.ByObject{
 			Namespaces: map[string]cache.Config{operatorNamespace: {}},
 		}

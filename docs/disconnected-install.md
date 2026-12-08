@@ -60,7 +60,7 @@ installation input. List any dependent operator packages explicitly; `oc-mirror`
 does not infer inter-operator dependencies. Do not use `skipDependencies` or
 blocked-image filters to suppress required release content.
 
-A release bundle's `relatedImages` carries these base repositories, all under
+A release bundle's `relatedImages` carries these repositories, all under
 `quay.io/redhat-services-prod/hyperfleet-tenant/hyperfleet/`. Expect each of
 them in the mirror; `oc-mirror` discovers them from the catalog:
 
@@ -70,17 +70,6 @@ them in the mirror; `oc-mirror` discovers them from the catalog:
 
 The bundle pins each image by digest. Take the digests from the selected
 bundle, not from this guide.
-
-For a gateway-capable bundle, also verify that the mirror
-contains the gateway's `relatedImages`: Envoy Gateway (also used by its
-certificate Job and shutdown manager), Envoy, Envoy rate limiter, Authorino
-operator and runtime, and cert-manager controller, webhook, CA injector, and
-ACME HTTP-01 solver. The standalone bootstrap needs the prerequisite manifests
-and checksums from the same build. Image mirror rules must cover those
-pullspecs before the bootstrap starts, just as they must cover the manager and
-operands before OLM installation. Mirroring the images does not install the
-prerequisites. The optional gateway's disconnected installation is not yet
-release-qualified.
 
 ## 2. Export and transfer
 
