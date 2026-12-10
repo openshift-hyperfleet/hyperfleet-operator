@@ -51,6 +51,12 @@ spec:
       secretRef:
         name: hyperfleet-api-tls
     profile: small
+  desireStore:
+    database:
+      migrationSecretRef:
+        name: desire-store-db-migrate
+      runtimeSecretRef:
+        name: desire-store-db-app
   authentication:
     audience: hyperfleet-api
     identityProviders:
@@ -84,6 +90,10 @@ configuration can change it.
 | `spec.api.tls.secretRef` | Conditional | None | Required when `tls` is present; name-only reference in the operator namespace. |
 | `spec.api.tls.secretRef.name` | Conditional | None | DNS-1123 subdomain, 1 to 253 characters. |
 | `spec.api.profile` | No | `small` | Mutable. Accepted values are `small`, `medium`, and `large`. See [current sizing limitation](#current-sizing-limitation). |
+| `spec.desireStore` | Yes | None | Reference names are validated, but Desire Store deployment is deferred until HYPERFLEET-1534. |
+| `spec.desireStore.database` | Yes | None | External PostgreSQL connection; the operator does not provision it. |
+| `spec.desireStore.database.migrationSecretRef.name` | Yes | None | DNS-1123 Secret name for the schema owner. |
+| `spec.desireStore.database.runtimeSecretRef.name` | Yes | None | DNS-1123 Secret name for the runtime role. |
 | `spec.authentication` | Yes | None | Default audience and identity providers. No `enabled` switch. See [identity providers](#identity-providers). |
 | `spec.authentication.audience` | No | `hyperfleet-api` | Default audience, 1 to 253 chars when set. Defaults to `hyperfleet-api`. |
 | `spec.authentication.identityProviders` | Yes | None | Map-list keyed by `issuer`, 1 to 64 entries, duplicates rejected. |
@@ -122,19 +132,28 @@ already trust that CA.
 
 | Reference | Required Secret type | Required keys | Notes |
 |---|---|---|---|
-| `database.secretRef` | No type requirement | `db.host`, `db.port`, `db.name`, `db.user`, `db.password` | Always referenced by the rendered API Deployment. |
-| `tls.secretRef` | `kubernetes.io/tls` | `tls.crt`, `tls.key` | Used when `spec.api.tls` is present. |
+| `spec.api.database.secretRef` | No type requirement | `db.host`, `db.port`, `db.name`, `db.user`, `db.password`, `db.ca.crt` | API database; migration and runtime use the same credentials. |
+| `spec.desireStore.database.migrationSecretRef` | No type requirement | `db.host`, `db.port`, `db.name`, `db.user`, `db.password`, `db.ca.crt` | Desire Store schema-owner credentials; mounted only by the init container. |
+| `spec.desireStore.database.runtimeSecretRef` | No type requirement | Same as migration Secret | Desire Store runtime credentials; mounted only by the service container. |
+| `spec.api.tls.secretRef` | `kubernetes.io/tls` | `tls.crt`, `tls.key` | Used when `spec.api.tls` is present. |
+
+The API database client requires TLS with hostname verification. Desire Store
+references are required by the schema but are not resolved or consumed while its
+deployment is deferred. Trust for the internal Authorino JWKS endpoint is not
+partner configuration; its provisioning is deferred to HYPERFLEET-1967. See
+[database provisioning](database-provisioning.md).
 
 The schema validates reference names, but it cannot validate another object's
-namespace, existence, type, or keys. The reconciler resolves references in the
-operator namespace. A missing referenced Secret produces
+namespace, existence, type, or keys. The reconciler resolves active-component
+references in the operator namespace. A missing active Secret produces
 `Degraded=True/ReferencedSecretMissing`; the desired Deployment still contains
 the reference and can recover when the Secret is created.
 
 Creating, updating, or deleting a referenced Secret triggers a later reconcile.
-The operator rolls the API pods when a referenced Secret changes so they use
+The operator rolls the affected pods when a referenced Secret changes so they use
 current credential or certificate material, without copying Secret values into
-rendered configuration.
+rendered configuration. Rollout tracking watches and reads Secret metadata rather
+than database Secret payloads.
 
 ### Identity providers
 
@@ -281,6 +300,7 @@ For the API component, `/readyz` requires a working database connection.
 Consequently, `Available=True` implies the API Deployment has ready replicas
 whose readiness checks can reach the configured PostgreSQL database; it is
 stronger than the `/healthz` liveness check.
+Desire Store is not included in status until its deployment is enabled.
 
 ### Condition reasons
 

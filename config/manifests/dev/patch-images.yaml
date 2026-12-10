@@ -2,24 +2,25 @@ resources:
 - ../bases/
 patches:
 - patch: |-
-    - op: replace
-      path: /spec/template/spec/containers/0/env/1
-      value:
-        name: RELATED_IMAGE_HYPERFLEET_API
-        value: ${RELATED_IMAGE_HYPERFLEET_API}
-    - op: replace
-      path: /spec/template/spec/containers/0/env/2
-      value:
-        name: RELATED_IMAGE_HYPERFLEET_SENTINEL
-        value: ${RELATED_IMAGE_HYPERFLEET_SENTINEL}
-    - op: replace
-      path: /spec/template/spec/containers/0/env/3
-      value:
-        name: RELATED_IMAGE_HYPERFLEET_OPERATOR
-        value: ${RELATED_IMAGE_HYPERFLEET_OPERATOR}
-    - op: replace
-      path: /spec/template/spec/containers/0/image
-      value: ${RELATED_IMAGE_HYPERFLEET_OPERATOR}
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: controller-manager
+    spec:
+      template:
+        spec:
+          containers:
+          - name: manager
+            image: ${RELATED_IMAGE_HYPERFLEET_OPERATOR}
+            env:
+            - name: RELATED_IMAGE_HYPERFLEET_API
+              value: ${RELATED_IMAGE_HYPERFLEET_API}
+            - name: RELATED_IMAGE_HYPERFLEET_SENTINEL
+              value: ${RELATED_IMAGE_HYPERFLEET_SENTINEL}
+            - name: RELATED_IMAGE_HYPERFLEET_OPERATOR
+              value: ${RELATED_IMAGE_HYPERFLEET_OPERATOR}
+            - name: RELATED_IMAGE_HYPERFLEET_DESIRE_STORE
+              value: ${RELATED_IMAGE_HYPERFLEET_DESIRE_STORE}
   target:
     kind: Deployment
     name: controller-manager

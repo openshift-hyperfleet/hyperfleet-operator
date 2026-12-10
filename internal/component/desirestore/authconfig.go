@@ -14,10 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package desirestore renders the Authorino AuthConfigs that enforce Desire
-// Store access: one binding per ManagementClusterRegistration and one
-// fleet-scoped AuthConfig for Hub callers. The builders are pure functions and
-// never touch the cluster.
+// Package desirestore renders the Desire Store workload and its Authorino
+// AuthConfigs. The builders are pure functions and never touch the cluster.
 package desirestore
 
 import (
@@ -96,7 +94,7 @@ func BindingAuthConfig(
 		"aud":             authorino.Literal(wristbandAudience),
 		"hf_caller_class": authorino.Literal(callerClassRemoteApplier),
 		"hf_identity":     authorino.Expression("auth.identity.sub"),
-		"hf_partition":    authorino.Literal(partition),
+		partitionClaim:    authorino.Literal(partition),
 	}
 
 	labels := component.Identity{Name: ResourceName, Component: ResourceName, Instance: reg.Name}.Labels()
@@ -143,7 +141,7 @@ func FleetScopedAuthConfig(
 		"aud":             authorino.Literal(wristbandAudience),
 		"hf_caller_class": authorino.Literal(callerClassFleetScoped),
 		"hf_identity":     authorino.Selector("auth.identity.user.username"),
-		"hf_partition":    authorino.Expression(pathPartition),
+		partitionClaim:    authorino.Expression(pathPartition),
 	}
 
 	labels := component.Identity{Name: ResourceName, Component: ResourceName, Instance: FleetScopedAuthConfigName}.Labels()

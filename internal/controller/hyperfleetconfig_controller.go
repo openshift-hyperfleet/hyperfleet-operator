@@ -62,7 +62,8 @@ type HyperFleetConfigReconciler struct {
 	APIImage string
 	// SentinelImage is the container image for the Sentinel operand. Sourced from
 	// RELATED_IMAGE_HYPERFLEET_SENTINEL in main.go.
-	SentinelImage string
+	SentinelImage    string
+	DesireStoreImage string
 	// BrokerInfo contains the explicit fields required
 	// Contains Type which maps to BROKER_TYPE env variable
 	// Contains ProjectId which maps to BROKER_GOOGLEPUBSUB_PROJECT_ID
@@ -82,10 +83,8 @@ type HyperFleetConfigReconciler struct {
 // +kubebuilder:rbac:groups="",resources=services;serviceaccounts;configmaps,verbs=get;list;watch;create;update;patch,namespace=hyperfleet-system
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings,verbs=get;list;watch;create;update;patch,namespace=hyperfleet-system
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete,namespace=hyperfleet-system
-// Secrets are referenced (not owned): the operator reads partner-provided
-// database/TLS Secrets to compute the config-rollout hash and watches them
-// so a rotation re-triggers reconcile. get;list;watch only — the operator never
-// writes them. Namespaced (not a ClusterRole rule): every referenced Secret
+// Referenced Secret metadata supports rollout hashes and rotation events.
+// The operator never writes partner Secrets. Every referenced Secret
 // lives in the operator's own namespace (see SecretReference), matching the
 // cache scoping in cmd/main.go. The namespace literal here must match that
 // default and config/default/kustomization.yaml's namespace transformer, which
@@ -142,10 +141,11 @@ func (r *HyperFleetConfigReconciler) Reconcile(ctx context.Context, req ctrl.Req
 	// Resolve the bundle first so components can declare their referenced
 	// Secrets via ReferencedSecrets.
 	components, err := bundle.Resolve(cr.Spec.Bundle, bundle.Config{
-		APIImage:      r.APIImage,
-		SentinelImage: r.SentinelImage,
-		Namespace:     r.OperatorNamespace,
-		BrokerInfo:    r.BrokerInfo,
+		APIImage:         r.APIImage,
+		SentinelImage:    r.SentinelImage,
+		DesireStoreImage: r.DesireStoreImage,
+		Namespace:        r.OperatorNamespace,
+		BrokerInfo:       r.BrokerInfo,
 	})
 	if err != nil {
 		metrics.IncReconcileError("bundle")
@@ -263,12 +263,11 @@ func (r *HyperFleetConfigReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 
 	err := controllerBuilder.
-		Watches(
+		WatchesMetadata(
 			&corev1.Secret{},
 			handler.EnqueueRequestsFromMapFunc(r.mapSecretToConfig),
-			// Only wake on actual content changes: ResourceVersionChangedPredicate
-			// filters out resyncs and no-op updates, so a periodic relist does not
-			// spuriously re-reconcile.
+			// Ignore resyncs and no-op updates so periodic relists do not trigger
+			// unnecessary reconciles.
 			builder.WithPredicates(predicate.ResourceVersionChangedPredicate{}),
 		).
 		Named("hyperfleetconfig").

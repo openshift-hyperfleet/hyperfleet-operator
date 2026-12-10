@@ -32,9 +32,10 @@ const testAudience = "hyperfleet-api"
 const testIssuerURL = "https://issuer.example.com"
 
 var testConfig = Config{
-	APIImage:      "test-quay.io/api:test",
-	SentinelImage: "test-quay.io/sentinel:test",
-	Namespace:     "hyperfleet-system",
+	APIImage:         "test-quay.io/api:test",
+	SentinelImage:    "test-quay.io/sentinel:test",
+	DesireStoreImage: "test-quay.io/desire-store:test",
+	Namespace:        "hyperfleet-system",
 	BrokerInfo: &sentinel.BrokerInfo{
 		Type: sentinel.BrokerTypeRabbitMQ,
 	},
@@ -85,7 +86,6 @@ func TestResolveWiresSharedTierComponents(t *testing.T) {
 	comps, err := Resolve(hyperfleetv1alpha1.BundleCloudCAPI, testConfig)
 	g.Expect(err).NotTo(HaveOccurred())
 
-	// 1 API + 5 sentinel instances (one per cloud-capi entity).
 	g.Expect(comps).To(HaveLen(1 + len(CloudCAPIEntities)))
 
 	apiComp, ok := comps[0].(*api.Component)
@@ -139,6 +139,10 @@ func TestEveryComponentReportsConditions(t *testing.T) {
 					SecretRef: hyperfleetv1alpha1.SecretReference{Name: "hyperfleet-db"},
 				},
 			},
+			DesireStore: hyperfleetv1alpha1.DesireStoreSpec{Database: hyperfleetv1alpha1.DesireStoreDatabaseSpec{
+				MigrationSecretRef: hyperfleetv1alpha1.SecretReference{Name: "ds-migrate"},
+				RuntimeSecretRef:   hyperfleetv1alpha1.SecretReference{Name: "ds-runtime"},
+			}},
 			Authentication: hyperfleetv1alpha1.AuthenticationSpec{
 				Audience:          testAudience,
 				IdentityProviders: []hyperfleetv1alpha1.IdentityProvider{{Issuer: testIssuerURL, TenantDimensions: map[string]hyperfleetv1alpha1.TenantDimensionSource{"tenancy_ocid": {Claim: "tenancy_ocid"}}}},

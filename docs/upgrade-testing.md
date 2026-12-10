@@ -5,6 +5,14 @@ HYPERFLEET-1413. It installs published bundles through OLM Classic on a prepared
 isolated cluster. It does not build the operator or install this checkout's CRDs.
 The existing `make test-e2e-kind` suite continues to test a locally built manager.
 
+**Compatibility note:** the current API contract requires `spec.desireStore`
+reference names and PostgreSQL TLS. Desire Store Secrets and JWKS are not yet
+consumed because its deployment is deferred. Existing CRs and the example upgrade
+fixtures do not meet that contract. The example illustrates its stated older
+release pair; it is not a qualified upgrade scenario. Qualify a release-specific
+migration procedure and fixtures, and test CRD admission and existing-object
+updates before claiming upgrade compatibility.
+
 ## Operand upgrade policy
 
 The installed operator reconciles the same `HyperFleetConfig/cluster` to the

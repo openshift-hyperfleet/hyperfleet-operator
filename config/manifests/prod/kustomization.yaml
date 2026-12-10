@@ -2,24 +2,25 @@ resources:
 - ../bases/
 patches:
 - patch: |-
-    - op: replace
-      path: /spec/template/spec/containers/0/env/1
-      value:
-        name: RELATED_IMAGE_HYPERFLEET_API
-        value: quay.io/redhat-services-prod/hyperfleet-tenant/hyperfleet/hyperfleet-api@sha256:e7872d4ae58e043fef72241159bbc50263ddd579cdd232acc28e444c9019ccf5
-    - op: replace
-      path: /spec/template/spec/containers/0/env/2
-      value:
-        name: RELATED_IMAGE_HYPERFLEET_SENTINEL
-        value: quay.io/redhat-services-prod/hyperfleet-tenant/hyperfleet/hyperfleet-sentinel@sha256:84f08c29a0fc54edaa4023e26fcded565e5d83e39160e2dbd3a7278c45723330
-    - op: replace
-      path: /spec/template/spec/containers/0/env/3
-      value:
-        name: RELATED_IMAGE_HYPERFLEET_OPERATOR
-        value: quay.io/redhat-services-prod/hyperfleet-tenant/hyperfleet/hyperfleet-operator@sha256:c98723649948007ff10e01daaa72cd0203a43ad36d496a581a668e52b650b38f
-    - op: replace
-      path: /spec/template/spec/containers/0/image
-      value: quay.io/redhat-services-prod/hyperfleet-tenant/hyperfleet/hyperfleet-operator@sha256:c98723649948007ff10e01daaa72cd0203a43ad36d496a581a668e52b650b38f
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: controller-manager
+    spec:
+      template:
+        spec:
+          containers:
+          - name: manager
+            image: quay.io/redhat-services-prod/hyperfleet-tenant/hyperfleet/hyperfleet-operator@sha256:c98723649948007ff10e01daaa72cd0203a43ad36d496a581a668e52b650b38f
+            env:
+            - name: RELATED_IMAGE_HYPERFLEET_API
+              value: quay.io/redhat-services-prod/hyperfleet-tenant/hyperfleet/hyperfleet-api@sha256:e7872d4ae58e043fef72241159bbc50263ddd579cdd232acc28e444c9019ccf5
+            - name: RELATED_IMAGE_HYPERFLEET_SENTINEL
+              value: quay.io/redhat-services-prod/hyperfleet-tenant/hyperfleet/hyperfleet-sentinel@sha256:84f08c29a0fc54edaa4023e26fcded565e5d83e39160e2dbd3a7278c45723330
+            - name: RELATED_IMAGE_HYPERFLEET_OPERATOR
+              value: quay.io/redhat-services-prod/hyperfleet-tenant/hyperfleet/hyperfleet-operator@sha256:c98723649948007ff10e01daaa72cd0203a43ad36d496a581a668e52b650b38f
+            - name: RELATED_IMAGE_HYPERFLEET_DESIRE_STORE
+              value: quay.io/redhat-services-prod/hyperfleet-tenant/hyperfleet/hyperfleet-desire-store@sha256:13b9a3d8f7e1a2aba5efe551f61b044a7f54ae9bff3562e43fc293b488a107fa
   target:
     kind: Deployment
     name: controller-manager

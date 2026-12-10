@@ -27,6 +27,11 @@ patches:
       value:
         name: RELATED_IMAGE_HYPERFLEET_SENTINEL
         value: ${RELATED_IMAGE_HYPERFLEET_SENTINEL}
+    - op: add
+      path: /spec/template/spec/containers/0/env/-
+      value:
+        name: RELATED_IMAGE_HYPERFLEET_DESIRE_STORE
+        value: ${RELATED_IMAGE_HYPERFLEET_DESIRE_STORE}
     - op: replace
       path: /spec/template/spec/containers/0/image
       value: ${RELATED_IMAGE_HYPERFLEET_OPERATOR}

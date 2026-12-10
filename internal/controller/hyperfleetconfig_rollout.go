@@ -28,6 +28,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -41,7 +42,7 @@ import (
 const configHashAnnotation = "hyperfleet.redhat.com/config-hash"
 
 // hashEntry is one referenced Secret's contribution to the rollout hash: its
-// resourceVersion, not its data (see referencedSecretData for why). present
+// resourceVersion, not its data (see resolveSecretEntries for why). present
 // distinguishes a missing Secret (hashed as an absent discriminator, see
 // computeConfigHash) from an existing one, so a Secret appearing later still
 // changes the hash and rolls the pods.
@@ -71,7 +72,8 @@ func (r *HyperFleetConfigReconciler) resolveSecretEntries(ctx context.Context, r
 	entries := make([]hashEntry, 0, len(refs))
 	// iterate over the component's referenced Secrets,
 	for _, ref := range refs {
-		s := &corev1.Secret{}
+		s := &metav1.PartialObjectMetadata{}
+		s.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
 		key := types.NamespacedName{Name: ref.SecretName, Namespace: r.OperatorNamespace}
 		if err := r.Get(ctx, key, s); err != nil {
 			if apierrors.IsNotFound(err) {

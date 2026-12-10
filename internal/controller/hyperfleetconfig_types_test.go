@@ -14,6 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+//nolint:goconst // Admission tests use literal API paths and fixture names.
 package controller
 
 import (
@@ -63,6 +64,10 @@ func validHyperFleetConfig() *hyperfleetv1alpha1.HyperFleetConfig {
 					SecretRef: hyperfleetv1alpha1.SecretReference{Name: testDBSecretName},
 				},
 			},
+			DesireStore: hyperfleetv1alpha1.DesireStoreSpec{Database: hyperfleetv1alpha1.DesireStoreDatabaseSpec{
+				MigrationSecretRef: hyperfleetv1alpha1.SecretReference{Name: "desire-store-db-migrate"},
+				RuntimeSecretRef:   hyperfleetv1alpha1.SecretReference{Name: "desire-store-db-app"},
+			}},
 			Authentication: hyperfleetv1alpha1.AuthenticationSpec{
 				Audience: testAudience,
 				IdentityProviders: []hyperfleetv1alpha1.IdentityProvider{{
@@ -112,6 +117,54 @@ var _ = Describe("HyperFleetConfig CRD validation", func() {
 			Expect(err).To(HaveOccurred())
 			Expect(errors.IsAlreadyExists(err)).To(BeTrue())
 		})
+	})
+
+	Context("Desire Store database references", func() {
+		It("accepts database references without JWKS configuration", func() {
+			Expect(k8sClient.Create(ctx, minimalUnstructured())).To(Succeed())
+			DeferCleanup(deleteSingletonAndWait, ctx)
+		})
+		for _, path := range [][]string{
+			{"spec", "desireStore"},
+			{"spec", "desireStore", "database"},
+			{"spec", "desireStore", "database", "migrationSecretRef"},
+			{"spec", "desireStore", "database", "runtimeSecretRef"},
+		} {
+			It("requires "+strings.Join(path, "."), func() {
+				obj := minimalUnstructured()
+				unstructured.RemoveNestedField(obj.Object, path...)
+				err := k8sClient.Create(ctx, obj)
+				Expect(errors.IsInvalid(err)).To(BeTrue(), "expected validation error, got: %v", err)
+				Expect(err.Error()).To(ContainSubstring(strings.Join(path, ".")))
+			})
+		}
+		for _, ref := range []string{"migrationSecretRef", "runtimeSecretRef"} {
+			It("validates "+ref+" Secret names", func() {
+				obj := minimalUnstructured()
+				Expect(unstructured.SetNestedField(obj.Object, testInvalidSecretName, "spec", "desireStore", "database", ref, "name")).To(Succeed())
+				err := k8sClient.Create(ctx, obj)
+				Expect(errors.IsInvalid(err)).To(BeTrue(), "expected validation error, got: %v", err)
+				Expect(err.Error()).To(ContainSubstring("spec.desireStore.database." + ref + ".name"))
+			})
+		}
+		It("accepts shared Secret references", func() {
+			obj := validHyperFleetConfig()
+			obj.Spec.DesireStore.Database.RuntimeSecretRef = obj.Spec.DesireStore.Database.MigrationSecretRef
+			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
+			DeferCleanup(deleteSingletonAndWait, ctx)
+		})
+		for _, path := range [][]string{
+			{"spec", "desireStore", "database", "migrationSecretRef", "name"},
+			{"spec", "desireStore", "database", "runtimeSecretRef", "name"},
+		} {
+			It("rejects empty "+strings.Join(path, "."), func() {
+				obj := minimalUnstructured()
+				Expect(unstructured.SetNestedField(obj.Object, "", path...)).To(Succeed())
+				err := k8sClient.Create(ctx, obj)
+				Expect(errors.IsInvalid(err)).To(BeTrue())
+				Expect(err.Error()).To(ContainSubstring(strings.Join(path, ".")))
+			})
+		}
 	})
 
 	Context("enum validation", func() {
@@ -593,7 +646,8 @@ var _ = Describe("HyperFleetConfig CRD validation", func() {
 // minimalUnstructured builds the smallest valid HyperFleetConfig as an
 // unstructured object, omitting every field that carries a server-side default
 // (api.profile) so those defaults are exercised.
-func minimalUnstructured() *unstructured.Unstructured { //nolint:goconst
+func minimalUnstructured() *unstructured.Unstructured {
+	const nameField = "name"
 	u := &unstructured.Unstructured{}
 	u.SetGroupVersionKind(hyperfleetv1alpha1.GroupVersion.WithKind("HyperFleetConfig"))
 	u.SetName(hyperfleetv1alpha1.SingletonName)
@@ -601,10 +655,14 @@ func minimalUnstructured() *unstructured.Unstructured { //nolint:goconst
 		"bundle": string(hyperfleetv1alpha1.BundleCloudCAPI),
 		"api": map[string]any{
 			"database": map[string]any{
-				"secretRef": map[string]any{"name": testDBSecretName},
+				"secretRef": map[string]any{nameField: testDBSecretName},
 			},
 			// profile omitted -> defaults to "small"
 		},
+		"desireStore": map[string]any{"database": map[string]any{
+			"migrationSecretRef": map[string]any{nameField: "desire-store-db-migrate"},
+			"runtimeSecretRef":   map[string]any{nameField: "desire-store-db-app"},
+		}},
 		"authentication": map[string]any{
 			"audience":          testAudience,
 			"identityProviders": []any{map[string]any{"issuer": testIssuerURL, "tenantDimensions": map[string]any{"tenancy_ocid": map[string]any{"claim": "tenancy_ocid"}}}},

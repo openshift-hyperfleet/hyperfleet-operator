@@ -64,9 +64,6 @@ func TestRenderConfigURLAndTLS(t *testing.T) {
 
 	cfg := parseConfig(t, out)
 
-	// Database is never written to the config file — credentials come from env.
-	g.Expect(cfg).NotTo(HaveKey("database"))
-
 	server := cfg["server"].(map[string]any)
 	g.Expect(server["host"]).To(Equal(bindAllHost))
 	g.Expect(server["port"]).To(BeEquivalentTo(portHTTP))

@@ -6,6 +6,7 @@ the public custom resource contract, use the
 [`HyperFleetConfig` reference](hyperfleetconfig-reference.md). For the design
 behind packaging HyperFleet as an operator, read
 [ADR-0019](https://github.com/openshift-hyperfleet/architecture/blob/main/hyperfleet/adrs/0019-package-hyperfleet-as-operator.md).
+For external PostgreSQL setup, see [database provisioning](database-provisioning.md).
 
 Installation and release workflows are intentionally kept in the
 [OLM guide](olm.md) and [disconnected-install guide](disconnected-install.md),
@@ -34,11 +35,12 @@ not duplicated here.
   Neither that build check nor the runtime FIPS-mode guard detects a
   deployment-time `GODEBUG=fips140ems=0` override; deployment configuration must
   be reviewed separately.
-- Docker. The image and e2e targets are scaffolded and tested with Docker;
-  alternative container tools are not assumed to work.
-- `envsubst` (provided by gettext) for development OLM bundle overlays.
+- Docker or Podman for local Kind development. Both local and E2E Kind flows support Podman
+  with `KIND_EXPERIMENTAL_PROVIDER=podman`.
+- `envsubst` (provided by gettext) for development OLM bundle overlays and `make local-up-kind`.
 - `kubectl` and access to the cluster used for local runs.
-- `kind` for end-to-end tests.
+- Kind v0.33.0 for end-to-end tests; cluster creation pins its Kubernetes v1.37.0
+  node image through `KIND_NODE_IMAGE`.
 - [pre-commit](https://pre-commit.com/#install) for the repository git hooks.
 - Network access when tools, envtest assets, base images, or cert-manager must be
   downloaded.
@@ -63,6 +65,7 @@ devcontainer as a supported build environment for this branch.
 - [Local development workflow](#local-development-workflow)
   - [Running the operator from the host](#running-the-operator-from-the-host)
   - [Running the operator in a cluster](#running-the-operator-in-a-cluster)
+  - [Quick start with kind](#quick-start-with-kind-local-up-kind)
 - [End-to-end tests](#end-to-end-tests)
 - [Generated and release-facing files](#generated-and-release-facing-files)
 - [Troubleshooting local development](#troubleshooting-local-development)
@@ -85,7 +88,7 @@ devcontainer as a supported build environment for this branch.
 | `config/samples` | Example installation configuration and management-cluster registration. |
 | `test/e2e` | Kind-based end-to-end setup and Ginkgo suite. |
 | `validators` | Bundle validation, including digest-pinned related images. |
-| `hack` | Build, validation, and disconnected-mirroring helpers. |
+| `hack` | Build, validation, and disconnected-mirroring helpers, and the throwaway dependencies of `make local-up-kind` (`hack/local-kind`). |
 | `tools` | Pinned Go tool dependencies used by the Makefile. |
 
 ## Reconciliation model
@@ -155,8 +158,8 @@ make install
 make run OPERATOR_NAMESPACE=hyperfleet-system
 ```
 
-The namespace must exist and must contain every Secret referenced by the
-cluster-scoped CR. `make run` executes the operator on the host; it does not
+The namespace must exist and contain the Secrets used by active components.
+`make run` executes the operator on the host; it does not
 create the namespace, database, credentials, issuer, or certificates. Apply a
 sample only after replacing its example values with reachable dependencies.
 
@@ -165,9 +168,76 @@ sample only after replacing its example values with reachable dependencies.
 See [Component Install Tracker](component-install-tracker.md) for latest
 requirements regarding installation of operator.
 
+### Quick start with kind (`local-up-kind`)
+
+For trying the operator or iterating on it without following the install docs by
+hand. Requires `kind`, `kubectl`, `envsubst` and `docker` or `podman`:
+
+For Podman, export `KIND_EXPERIMENTAL_PROVIDER=podman` before running the commands.
+
+```sh
+make local-up-kind
+kubectl get hyperfleetconfig cluster
+kubectl get pods -n hyperfleet-system
+make local-down-kind   # deletes the kind cluster
+```
+
+It uses the kind cluster `hyperfleet` and the namespace `hyperfleet-system`, and
+runs these steps, each also available on its own:
+
+1. Creates the kind cluster if it does not exist and selects its kubectl context.
+2. `make install-cert-manager`: installs cert-manager. It is a prerequisite of the
+   local dependencies, not something the operator installs or needs.
+3. `make local-kind-load-image`: builds the operator image from the current
+   checkout with `podman` if present, otherwise `docker`, for the host
+   architecture, and loads it into the cluster.
+4. `make local-kind-deploy-operator`: installs the CRDs and deploys the manager
+   in the selected namespace. An image ID annotation rolls it when the image changes;
+   the local-only deployment uses `IfNotPresent` even for `:latest`.
+5. `make local-kind-prereqs`: runs [`hack/local-kind/prereqs.sh`](../hack/local-kind/prereqs.sh),
+   which provisions PostgreSQL with TLS, RabbitMQ and their Secrets. It also
+   creates Desire Store database Secrets and provisions its roles from
+   [`postgres-init.sql`](../hack/local-kind/postgres-init.sql) for future use.
+   It does not create the unused JWKS CA Secret.
+6. `make local-kind-apply-cr`: applies
+   [`config/samples`](../config/samples/hyperfleet_v1alpha1_hyperfleetconfig.yaml)
+   and prints how to inspect its status.
+
+Everything under `hack/local-kind` is throwaway, with fixed passwords and no
+persistence. It is independent of the e2e suite and is not for anything shared.
+The target reuses an existing cluster of the chosen name; use only a dedicated,
+disposable cluster. The standalone helpers verify that the current context points
+to that Kind cluster. `local-down-kind` deletes the selected cluster, even if it
+already existed. The quick start changes the current kubeconfig context and does
+not restore the previous context on teardown. Re-running `local-up-kind` reapplies
+the same resources.
+
+By default the operator image is built every time, so the cluster runs your
+checkout. The operand images (API and Sentinel) come from their published
+`:latest` tags (`RELATED_IMAGE_HYPERFLEET_*` in the Makefile). They are
+published for amd64 only, so on an arm64 host they run under emulation.
+
+Desire Store is not deployed until HYPERFLEET-1534 provides its gateway and
+ingress boundary. Its required CR reference names do not affect readiness.
+Removing it from the bundle does not delete operands created by older development
+builds; remove those explicitly from a disposable cluster or recreate the cluster
+before testing this revision.
+
+```sh
+make local-up-kind LOCAL_KIND_CLUSTER=my-dev OPERATOR_NAMESPACE=my-ns
+make local-up-kind BUILD_IMAGES=false   # reuse the operator image already built as LOCAL_IMG
+make local-up-kind BUILD_IMAGES=false LOCAL_IMG=localhost/hyperfleet-operator:mine  # your own build
+make install-cert-manager CERT_MANAGER_VERSION=<version> LOCAL_KIND_CLUSTER=my-dev
+make local-kind-prereqs LOCAL_KIND_CLUSTER=my-dev OPERATOR_NAMESPACE=my-ns
+make local-kind-apply-cr LOCAL_KIND_CLUSTER=my-dev
+```
+
 ## End-to-end tests
 
 ### E2E - Kind
+
+For focused admission-policy checks, see the
+[registration uniqueness runbook](kind-test-registration-policy.md).
 
 ```sh
 make test-e2e-kind KIND_CLUSTER=hyperfleet-operator-dev
@@ -175,6 +245,12 @@ make test-e2e-kind KIND_CLUSTER=hyperfleet-operator-dev
 
 The target creates the named Kind cluster only when it does not already exist. The suite requires KUBECONFIG to be set; kind writes the cluster context into the file it points at.
 With `--kind-mode=true` the test suite handles building and loading the operator image (`make image`), installing the CRDs (`make install`), and deploying the operator manifests (`make deploy`).
+The cluster's CNI must enforce NetworkPolicy: the PostgreSQL fixture checks
+that an unapproved pod cannot connect after its ingress policy is applied.
+The pinned node image includes Kind's NetworkPolicy-enabled `kindnetd` (see
+[Kind v0.33.0 implementation](https://github.com/kubernetes-sigs/kind/blob/v0.33.0/images/kindnetd/cmd/kindnetd/main.go)).
+Reused clusters and custom `KIND_NODE_IMAGE` values must provide equivalent
+enforcement; the suite fails if the isolation check does not pass.
 
 `SKIP_CERT_MANAGER_INSTALL` is used to indicate whether the cert-manager should be installed or not. Set `SKIP_CERT_MANAGER_INSTALL=true` only when a compatible cert-manager is already present or the scenario does not require it:
 
@@ -203,6 +279,11 @@ overridden if the target cluster installed them elsewhere, e.g.
 ```sh
 make test-e2e-ci OPERATOR_NAMESPACE=...
 ```
+
+The suite creates a disposable PostgreSQL Service and Deployment and removes
+them after the run. It fails rather than adopting existing resources with those
+names; use an isolated test installation and remove fixtures left by older runs
+before retrying.
 
 If the test has completed successfully, the presubmit job will pass. If not the logs from the prow run will be logged in the PR checks section.
 

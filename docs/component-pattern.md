@@ -213,15 +213,10 @@ way through:
 7. Unit/e2e expectations and disconnected-delivery documentation where the
    release workflow changes.
 
-The dev and prod overlays currently use positional JSON-patch paths for manager
-environment variables. Inserting or reordering entries can patch the wrong
-array item while still producing valid YAML. Render and inspect both overlays;
-do not validate only the base.
-
-Each overlay `replace` writes a whole `{name, value}` object, so it discards
-whatever entry held that index, whatever its name. The overlays must therefore
-cover exactly the base's `RELATED_IMAGE_*` indices, though not necessarily in
-the base's order. Check the rendered environment by variable name, not by index.
+The dev and prod overlays use strategic merge patches: containers and their
+environment variables are matched by name, not array position. Add the new
+variable to both overlays and render and inspect each one; check the rendered
+environment by variable name, not by index.
 
 For production, related images must be digest-pinned and must match every
 operand image and every `RELATED_IMAGE_` value in the CSV. The validator under
@@ -263,6 +258,7 @@ same `kustomization.yaml` that `make bundle-build` uses before rendering it:
 export RELATED_IMAGE_HYPERFLEET_API=<api-image>
 export RELATED_IMAGE_HYPERFLEET_OPERATOR=<operator-image>
 export RELATED_IMAGE_HYPERFLEET_SENTINEL=<sentinel-image>
+export RELATED_IMAGE_HYPERFLEET_DESIRE_STORE=<desire-store-image>
 
 envsubst < config/manifests/dev/patch-images.yaml > config/manifests/dev/kustomization.yaml
 go tool -modfile=tools/go.mod kustomize build config/manifests/dev

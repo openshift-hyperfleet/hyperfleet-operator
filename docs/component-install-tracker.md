@@ -1,19 +1,20 @@
 ---
 Status: Active
 Owner: Mallory Hill
-Last Updated: 2026-10-26
+Last Updated: 2026-12-10
 ---
 # Component Install Tracker
 
 This document covers the latest requirements and dependencies for the hyperfleet components managed through the operator.
 
-<u>Current components:</u> api, 5 sentinels (clusters, wifconfigs, nodepools, versions, channels)
+<u>Current components:</u> API and 5 Sentinels (clusters, wifconfigs, nodepools, versions, channels). Desire Store deployment is deferred until HYPERFLEET-1534.
 
 ## Contents
 
 - [Required objects](#required-objects)
 - [Component details](#component-details)
   - [API](#api)
+  - [Desire Store](#desire-store)
   - [Sentinel](#sentinel)
     - [Google Pub/Sub](#google-pubsub)
     - [Secrets](#secrets)
@@ -25,6 +26,7 @@ This document covers the latest requirements and dependencies for the hyperfleet
   - [5. Create a HyperFleetConfig](#5-create-a-hyperfleetconfig)
   - [6. Verify](#6-verify)
   - [7. Cleanup](#7-cleanup)
+
 ## Required objects
 
 **Note**: The operator never creates the Secrets below; you must provide them. Every Secret
@@ -32,13 +34,15 @@ must live in the **operator's namespace** (`hyperfleet-system` by default).
 
 | Object   | Name                                                                      | Required when                                                    | Contents                                                              |
 | -------- | ------------------------------------------------------------------------- | ---------------------------------------------------------------- | --------------------------------------------------------------------- |
-| `Secret` | `hyperfleet-db` (any name; must equal `spec.api.database.secretRef.name`) | Always (API)                                                     | `db.host`, `db.port`, `db.name`, `db.user`, `db.password`             |
+| `Secret` | `hyperfleet-db` (name in `spec.api.database.secretRef`) | Always (API) | `db.host`, `db.port`, `db.name`, `db.user`, `db.password`, `db.ca.crt` |
+| `Secret` | `desire-store-db-migrate` (name in `spec.desireStore.database.migrationSecretRef`) | Future Desire Store migration | Same database keys |
+| `Secret` | `desire-store-db-app` (name in `spec.desireStore.database.runtimeSecretRef`) | Future Desire Store runtime | Same database keys |
 | `Secret` | `hyperfleet-broker-credentials` (fixed name)                              | Broker type is RabbitMQ, the default (Sentinel)                  | `BROKER_RABBITMQ_URL`                                                 |
 
-A missing Secret does not stop the reconcile. The operator hashes it as absent
-and sets `Degraded=True` with reason `ReferencedSecretMissing`, listing the
-missing Secrets. Creating it afterwards recovers the CR and rolls the affected
-pods.
+A missing Secret referenced by an active component does not stop the reconcile.
+The operator tracks it as absent and sets `Degraded=True` with reason
+`ReferencedSecretMissing`, listing the missing Secrets. Creating it afterwards
+recovers the CR and rolls the affected pods.
 
 ## Component details
 
@@ -61,7 +65,14 @@ stringData:
   db.name: <...>
   db.user: <...>
   db.password: <...>
+  db.ca.crt: <PEM CA bundle>
 ```
+
+### Desire Store
+
+The CR requires reference names, but Desire Store and its Secrets are not
+currently reconciled. Its future database requirements are described in
+[database provisioning](database-provisioning.md).
 
 ### Sentinel
 
@@ -123,6 +134,10 @@ stringData:
 
 ## Local Testing - Kind
 
+For the supported local workflow, use the
+[developer guide quick start](developer-guide.md#quick-start-with-kind-local-up-kind).
+The following manual steps are an alternative for custom dependencies.
+
 **Note: BROKER_TYPE defaults to rabbitmq**
 
 ### 1. Create the cluster and namespace
@@ -142,6 +157,9 @@ helm install postgresql <postgres_chart> -n $NAMESPACE
 helm install rabbitmq <rabbitmq_chart> -n $NAMESPACE
 ```
 
+Configure PostgreSQL with TLS as described in
+[database provisioning](database-provisioning.md).
+
 ### 3. Create the Secrets
 
 ```bash
@@ -151,7 +169,8 @@ kubectl create secret generic hyperfleet-db -n $NAMESPACE \
   --from-literal=db.port=5432 \
   --from-literal=db.name=<database> \
   --from-literal=db.user=<user> \
-  --from-literal=db.password=<password>
+  --from-literal=db.password=<password> \
+  --from-file=db.ca.crt=<ca-file>
 
 # Broker credentials (required for Sentinel with RabbitMQ)
 kubectl create secret generic hyperfleet-broker-credentials -n $NAMESPACE \
@@ -171,7 +190,8 @@ CRD and the operator into `hyperfleet-system`.
 
 ### 5. Create a HyperFleetConfig
 
-`spec.authentication` is always required.
+`spec.authentication` and the Desire Store reference names are required. Desire
+Store itself is not deployed yet, so its referenced Secrets need not exist.
 
 #### Create a HyperFleetConfig
 
@@ -188,6 +208,12 @@ spec:
       secretRef:
         name: hyperfleet-db
     profile: small
+  desireStore:
+    database:
+      migrationSecretRef:
+        name: desire-store-db-migrate
+      runtimeSecretRef:
+        name: desire-store-db-app
   authentication:
     audience: hyperfleet-api
     identityProviders:

@@ -221,6 +221,13 @@ func TestRenderDeploymentMigrationInitContainer(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	dep, ok := byKind(objs)["Deployment"].(*appsv1.Deployment)
 	g.Expect(ok).To(BeTrue())
+	cm, ok := byKind(objs)["ConfigMap"].(*corev1.ConfigMap)
+	g.Expect(ok).To(BeTrue())
+	config := parseConfig(t, cm.Data[ConfigFileKey])
+	db := config["database"].(map[string]any)
+	g.Expect(db).To(Equal(map[string]any{"ssl": map[string]any{
+		"mode": "verify-full", "root_cert_file": "/etc/hyperfleet/db/db.ca.crt",
+	}}))
 
 	spec := dep.Spec.Template.Spec
 	g.Expect(spec.InitContainers).To(HaveLen(1))

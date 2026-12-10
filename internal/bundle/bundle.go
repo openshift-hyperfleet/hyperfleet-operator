@@ -63,7 +63,8 @@ type Config struct {
 	// APIImage is the image for the API component (empty → its compiled-in default).
 	APIImage string
 	// SentinelImage is the image for the Sentinel component.
-	SentinelImage string
+	SentinelImage    string
+	DesireStoreImage string
 	// Namespace is the operator's own namespace, where operands are created.
 	Namespace string
 	// BrokerInfo contains information about the Sentinel message broker backend.
@@ -130,20 +131,19 @@ func entitiesForBundle(b hyperfleetv1alpha1.BundleType) ([]api.EntityDescriptor,
 }
 
 // sharedTier lists the components present in every bundle regardless of
-// flavor: the API, plus one Sentinel instance per registered entity
-// (HYPERFLEET-1673 — Sentinel is the second bundle component). It takes the
-// bundle so both can be given the bundle-specific entity set.
+// flavor: the API and one Sentinel instance per registered entity.
+// It takes the bundle so the API and Sentinels can receive the bundle-specific
+// entity set.
 func sharedTier(b hyperfleetv1alpha1.BundleType, cfg Config) ([]Component, error) {
 	entities, err := entitiesForBundle(b)
 	if err != nil {
 		return nil, err
 	}
-	// Capacity for the API plus one Sentinel per registered entity; append
-	// never grows the slice past this.
 	components := make([]Component, 0, 1+len(entities))
 	components = append(components, api.New(cfg.APIImage, cfg.Namespace, api.Options{
 		Entities: entities,
 	}))
+	// TODO(HYPERFLEET-1534): enable Desire Store with its gateway and ingress policy.
 
 	if cfg.BrokerInfo == nil {
 		return nil, fmt.Errorf("sentinel broker info is required")

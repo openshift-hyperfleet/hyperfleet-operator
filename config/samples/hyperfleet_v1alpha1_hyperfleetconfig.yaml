@@ -13,12 +13,18 @@ spec:
   bundle: cloud-capi
   api:
     # database.secretRef points at a Secret in the operator's namespace holding
-    # keys: db.host, db.port, db.name, db.user, db.password.
+    # keys: db.host, db.port, db.name, db.user, db.password, db.ca.crt.
     database:
       secretRef:
         name: hyperfleet-db
     # profile is a sizing hint. One of: small (default), medium, large.
     profile: small
+  desireStore:
+    database:
+      migrationSecretRef:
+        name: desire-store-db-migrate
+      runtimeSecretRef:
+        name: desire-store-db-app
   # authentication declares audience and identity providers. Required.
   authentication:
     audience: hyperfleet-api

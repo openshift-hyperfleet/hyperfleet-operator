@@ -142,9 +142,9 @@ const (
 //
 // The operator-namespace constraint is convention-only at the schema level —
 // CEL sees no cross-object/namespace state, and ADR-0019 rules out webhooks —
-// but the reconciler does resolve every reference in its own namespace
-// (referencedSecretData) and surfaces ConditionDegraded /
-// ReasonReferencedSecretMissing when one is absent (HYPERFLEET-1409).
+// but the reconciler resolves active components' references in its own namespace
+// and surfaces ConditionDegraded / ReasonReferencedSecretMissing when one is
+// absent (HYPERFLEET-1409).
 // TODO(HYPERFLEET-1512): decide whether any further enforcement (e.g. rejecting
 // reconciliation outright) belongs here.
 type SecretReference struct {
@@ -174,10 +174,29 @@ type SecretReference struct {
 type DatabaseSpec struct {
 	// secretRef references a Secret holding the database connection credentials.
 	// The Secret must provide the keys db.host, db.port, db.name, db.user and
-	// db.password.
+	// db.password, and db.ca.crt (the PostgreSQL server CA bundle).
 	//
 	// +kubebuilder:validation:Required
 	SecretRef SecretReference `json:"secretRef"`
+}
+
+type DesireStoreDatabaseSpec struct {
+	// migrationSecretRef supplies the schema owner's database credentials and CA.
+	// The Secret keys are db.host, db.port, db.name, db.user, db.password, db.ca.crt.
+	// +kubebuilder:validation:Required
+	MigrationSecretRef SecretReference `json:"migrationSecretRef"`
+
+	// runtimeSecretRef supplies the runtime database credentials and CA.
+	// The Secret keys are db.host, db.port, db.name, db.user, db.password, db.ca.crt.
+	// +kubebuilder:validation:Required
+	RuntimeSecretRef SecretReference `json:"runtimeSecretRef"`
+}
+
+// DesireStoreSpec configures the Desire Store database.
+type DesireStoreSpec struct {
+	// database references the external PostgreSQL credentials.
+	// +kubebuilder:validation:Required
+	Database DesireStoreDatabaseSpec `json:"database"`
 }
 
 // TenantDimensionSource defines the source of a tenant dimension value: a JWT claim or a fixed value. Exactly one of claim or value must be set. This field name and its semantics are a v1alpha1 compatibility commitment.
@@ -297,6 +316,10 @@ type HyperFleetConfigSpec struct {
 	//
 	// +kubebuilder:validation:Required
 	API APISpec `json:"api"`
+
+	// desireStore configures the Desire Store database.
+	// +kubebuilder:validation:Required
+	DesireStore DesireStoreSpec `json:"desireStore"`
 
 	// authentication declares the token audience and accepted identity providers. This field name and its semantics are a v1alpha1 compatibility commitment.
 	//

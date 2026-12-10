@@ -47,6 +47,7 @@ import (
 
 	hyperfleetv1alpha1 "github.com/openshift-hyperfleet/hyperfleet-operator/api/v1alpha1"
 	"github.com/openshift-hyperfleet/hyperfleet-operator/internal/component/api"
+	"github.com/openshift-hyperfleet/hyperfleet-operator/internal/component/desirestore"
 	"github.com/openshift-hyperfleet/hyperfleet-operator/internal/component/sentinel"
 	"github.com/openshift-hyperfleet/hyperfleet-operator/internal/controller"
 	"github.com/openshift-hyperfleet/hyperfleet-operator/internal/metrics"
@@ -297,6 +298,11 @@ func main() {
 			"pin the Sentinel image by digest for production", "image", sentinelImage)
 	}
 
+	desireStoreImage := os.Getenv(desirestore.RelatedImageEnv)
+	if desireStoreImage != "" && !strings.Contains(desireStoreImage, "@sha256:") {
+		setupLog.Info("RELATED_IMAGE_HYPERFLEET_DESIRE_STORE is not digest-pinned", "image", desireStoreImage)
+	}
+
 	// Create BrokerInfo struct to pass to the reconciler.
 	brokerInfo, err := envToBrokerInfo()
 	if err != nil {
@@ -311,6 +317,7 @@ func main() {
 		OperatorNamespace: operatorNamespace,
 		APIImage:          apiImage,
 		SentinelImage:     sentinelImage,
+		DesireStoreImage:  desireStoreImage,
 		BrokerInfo:        brokerInfo,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "HyperFleetConfig")

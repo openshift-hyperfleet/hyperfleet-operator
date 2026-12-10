@@ -14,10 +14,12 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+//nolint:goconst // Specs repeat fixture names and condition messages to keep expectations self-contained.
 package controller
 
 import (
 	"context"
+	"fmt"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -35,9 +37,25 @@ import (
 	hyperfleetv1alpha1 "github.com/openshift-hyperfleet/hyperfleet-operator/api/v1alpha1"
 	"github.com/openshift-hyperfleet/hyperfleet-operator/internal/bundle"
 	apicomponent "github.com/openshift-hyperfleet/hyperfleet-operator/internal/component/api"
+	desirestorecomponent "github.com/openshift-hyperfleet/hyperfleet-operator/internal/component/desirestore"
 	sentinelcomponent "github.com/openshift-hyperfleet/hyperfleet-operator/internal/component/sentinel"
 	"github.com/openshift-hyperfleet/hyperfleet-operator/internal/metrics"
 )
+
+type metadataGuardClient struct {
+	client.Client
+	secretMetadataReads int
+}
+
+func (c *metadataGuardClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*corev1.Secret); ok {
+		return fmt.Errorf("Secret payload read is not permitted")
+	}
+	if metadata, ok := obj.(*metav1.PartialObjectMetadata); ok && metadata.GroupVersionKind().Kind == "Secret" {
+		c.secretMetadataReads++
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
+}
 
 // sentinelResourceTypes is the set of entity plurals for the cloud-capi bundle,
 // derived from bundle.CloudCAPIEntities so the specs track the same entity set
@@ -61,9 +79,8 @@ var sentinelResourceTypes = func() []string {
 //   - Self-healing is verified by deleting an operand and calling Reconcile again
 //     directly; true Owns()-driven wake-ups also belong to e2e.
 
-// deleteOperands removes all operands (API + sentinel) so each spec starts
-// clean. envtest has no GC, so deleting the CR would not cascade; specs delete
-// operands explicitly. NotFound is a valid "already clean" outcome.
+// deleteOperands removes all operands so each spec starts clean. envtest has no
+// garbage collector, so tests delete them explicitly instead of deleting the CR.
 func deleteOperands(ctx context.Context, namespace string) {
 	GinkgoHelper()
 
@@ -75,6 +92,9 @@ func deleteOperands(ctx context.Context, namespace string) {
 		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: apicomponent.ConfigMapName, Namespace: namespace}},
 		&rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: apicomponent.ResourceName, Namespace: namespace}},
 		&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: apicomponent.ResourceName, Namespace: namespace}},
+		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "desire-store", Namespace: namespace}},
+		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "desire-store", Namespace: namespace}},
+		&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "desire-store", Namespace: namespace}},
 	)
 	for _, rt := range sentinelResourceTypes {
 		name := sentinelcomponent.ResourceName(rt)
@@ -98,6 +118,7 @@ var _ = Describe("HyperFleetConfig Controller", func() {
 		operatorNamespace = "hyperfleet-system"
 		apiImage          = "example.com/hyperfleet-api:test"
 		sentinelImage     = "example.com/hyperfleet-sentinel:test"
+		desireStoreImage  = "example.com/desire-store:test"
 	)
 
 	ctx := context.Background()
@@ -138,6 +159,7 @@ var _ = Describe("HyperFleetConfig Controller", func() {
 			OperatorNamespace: operatorNamespace,
 			APIImage:          apiImage,
 			SentinelImage:     sentinelImage,
+			DesireStoreImage:  desireStoreImage,
 			BrokerInfo:        &sentinelcomponent.BrokerInfo{Type: sentinelcomponent.BrokerTypeRabbitMQ},
 		}
 	})
@@ -198,6 +220,11 @@ var _ = Describe("HyperFleetConfig Controller", func() {
 		rb := &rbacv1.RoleBinding{}
 		Expect(k8sClient.Get(ctx, operandKey(apicomponent.ResourceName), rb)).To(Succeed())
 		expectOwnedBy(rb, cr)
+
+		By("verifying Desire Store is deferred")
+		for _, obj := range []client.Object{&appsv1.Deployment{}, &corev1.Service{}, &corev1.ServiceAccount{}} {
+			Expect(errors.IsNotFound(k8sClient.Get(ctx, operandKey(desirestorecomponent.ResourceName), obj))).To(BeTrue())
+		}
 
 		By("spot-checking sentinel operands for one resource type")
 		sentinelName := sentinelcomponent.ResourceName("clusters")
@@ -394,8 +421,8 @@ var _ = Describe("HyperFleetConfig Controller", func() {
 		Expect(k8sClient.Status().Update(ctx, dep)).To(Succeed())
 	}
 
-	// markAllDeploymentsReady patches every component Deployment (API + sentinels)
-	// as fully ready, so the rolled-up Available condition becomes True.
+	// markAllDeploymentsReady patches every component Deployment as ready, so the
+	// rolled-up Available condition becomes True.
 	markAllDeploymentsReady := func() {
 		GinkgoHelper()
 		ready := func(dep *appsv1.Deployment) {
@@ -412,7 +439,7 @@ var _ = Describe("HyperFleetConfig Controller", func() {
 	}
 
 	// createReferencedSecrets creates every Secret the fixture CR (validHyperFleetConfig)
-	// references — the database Secret and the broker
+	// references for active components — the API database Secret and broker
 	// credential Secret — so scenarios about Deployment/rollout health are not
 	// incidentally also Degraded on a missing Secret.
 	createReferencedSecrets := func() {
@@ -439,6 +466,14 @@ var _ = Describe("HyperFleetConfig Controller", func() {
 		}
 	}
 
+	It("reads referenced Secret metadata without fetching Secret payloads", func() {
+		createReferencedSecrets()
+		guard := &metadataGuardClient{Client: k8sClient}
+		reconciler.Client = guard
+		doReconcile()
+		Expect(guard.secretMetadataReads).To(BeNumerically(">", 0))
+	})
+
 	It("reports Available=False and Progressing=True on install, before the Deployment is ready", func() {
 		By("creating the referenced secrets so Degraded is not also triggered")
 		createReferencedSecrets()
@@ -456,6 +491,10 @@ var _ = Describe("HyperFleetConfig Controller", func() {
 	})
 
 	It("reports Available=True and Progressing=False once all Deployments are fully ready", func() {
+		createReferencedSecrets()
+		cr := getCR()
+		cr.Status.Components = []hyperfleetv1alpha1.ComponentConditions{{Name: desirestorecomponent.ResourceName}}
+		Expect(k8sClient.Status().Update(ctx, cr)).To(Succeed())
 		By("reconciling to create the operands")
 		doReconcile()
 
@@ -465,11 +504,15 @@ var _ = Describe("HyperFleetConfig Controller", func() {
 		By("reconciling again and reading the rolled-up status")
 		doReconcile()
 
-		cr := getCR()
+		cr = getCR()
 		Expect(conditionByType(cr, hyperfleetv1alpha1.ConditionAvailable).Status).To(Equal(metav1.ConditionTrue))
 		Expect(conditionByType(cr, hyperfleetv1alpha1.ConditionAvailable).Reason).To(Equal(hyperfleetv1alpha1.ReasonDeploymentAvailable))
 		Expect(conditionByType(cr, hyperfleetv1alpha1.ConditionProgressing).Status).To(Equal(metav1.ConditionFalse))
 		Expect(conditionByType(cr, hyperfleetv1alpha1.ConditionProgressing).Reason).To(Equal(hyperfleetv1alpha1.ReasonRolloutComplete))
+		Expect(conditionByType(cr, hyperfleetv1alpha1.ConditionDegraded).Status).To(Equal(metav1.ConditionFalse))
+		for _, component := range cr.Status.Components {
+			Expect(component.Name).NotTo(Equal(desirestorecomponent.ResourceName))
+		}
 	})
 
 	It("does not roll when only identityProviders changes (not yet consumed)", func() {
@@ -873,10 +916,8 @@ var _ = Describe("HyperFleetConfig Controller", func() {
 	It("lists missing secrets in sorted, deduplicated order in the Degraded message", func() {
 		const prefix = "referenced secret(s) missing in the operator's namespace: "
 
-		// Components resolve in order: API (database) first, then one sentinel
-		// per entity, each referencing the same broker secret. Gathered in that order
-		// the roles are "database, broker, broker, ...", so only sorting puts
-		// broker first and only deduplication keeps it from repeating.
+		// The expected result verifies sorting across components and deduplication
+		// of the broker Secret referenced by multiple Sentinels.
 
 		By("reconciling with none of the referenced secrets present")
 		doReconcile()

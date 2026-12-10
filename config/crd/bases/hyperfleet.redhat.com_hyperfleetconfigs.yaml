@@ -76,7 +76,7 @@ spec:
                         description: |-
                           secretRef references a Secret holding the database connection credentials.
                           The Secret must provide the keys db.host, db.port, db.name, db.user and
-                          db.password.
+                          db.password, and db.ca.crt (the PostgreSQL server CA bundle).
                         properties:
                           name:
                             description: |-
@@ -251,10 +251,62 @@ spec:
                 x-kubernetes-validations:
                 - message: bundle is immutable
                   rule: self == oldSelf
+              desireStore:
+                description: desireStore configures the Desire Store database.
+                properties:
+                  database:
+                    description: database references the external PostgreSQL credentials.
+                    properties:
+                      migrationSecretRef:
+                        description: |-
+                          migrationSecretRef supplies the schema owner's database credentials and CA.
+                          The Secret keys are db.host, db.port, db.name, db.user, db.password, db.ca.crt.
+                        properties:
+                          name:
+                            description: |-
+                              name is the name of the Secret in the operator's namespace. It must be a
+                              valid DNS-1123 subdomain, matching what k8s.io/apimachinery/pkg/util/validation
+                              enforces for Secret names (IsDNS1123Subdomain, max length 253), so an
+                              unresolvable reference is rejected at admission rather than failing opaquely
+                              when the reference is later resolved.
+                            maxLength: 253
+                            minLength: 1
+                            pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                            type: string
+                        required:
+                        - name
+                        type: object
+                      runtimeSecretRef:
+                        description: |-
+                          runtimeSecretRef supplies the runtime database credentials and CA.
+                          The Secret keys are db.host, db.port, db.name, db.user, db.password, db.ca.crt.
+                        properties:
+                          name:
+                            description: |-
+                              name is the name of the Secret in the operator's namespace. It must be a
+                              valid DNS-1123 subdomain, matching what k8s.io/apimachinery/pkg/util/validation
+                              enforces for Secret names (IsDNS1123Subdomain, max length 253), so an
+                              unresolvable reference is rejected at admission rather than failing opaquely
+                              when the reference is later resolved.
+                            maxLength: 253
+                            minLength: 1
+                            pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                            type: string
+                        required:
+                        - name
+                        type: object
+                    required:
+                    - migrationSecretRef
+                    - runtimeSecretRef
+                    type: object
+                required:
+                - database
+                type: object
             required:
             - api
             - authentication
             - bundle
+            - desireStore
             type: object
           status:
             description: |-

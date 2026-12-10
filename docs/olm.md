@@ -11,7 +11,7 @@ operator image ──nudge──▶ bundle image ──nudge──▶ catalog im
 1. **Operator image build** — Konflux builds and releases the operator image to `quay.io/redhat-services-prod/hyperfleet-tenant/hyperfleet/hyperfleet-operator`.
 
 2. **Nudge to bundle** — Konflux auto-merges the new operator image digest into `config/manifests/prod/kustomization.yaml`. This commit triggers the `operator-bundle-push` pipeline, which builds a new bundle image containing the updated operator reference.
-   > Updates to `RELATED_IMAGE_HYPERFLEET_API` or `RELATED_IMAGE_HYPERFLEET_SENTINEL` also trigger this pipeline.
+   > Updates to an operand's `RELATED_IMAGE_*` entry also trigger this pipeline.
 
 3. **Nudge to catalog** — Konflux auto-merges the new bundle image digest into `catalog/konflux-template.yaml`. This commit triggers the `operator-catalog-push` pipeline. Its `run-opm-command` task renders the template into `catalog/hyperfleet-operator/catalog.yaml` before the image build, so [catalog.Dockerfile](../catalog.Dockerfile) only copies the rendered catalog and never pulls the bundle image. The pipeline then builds the catalog image and publishes it to `quay.io/redhat-services-prod/hyperfleet-tenant/hyperfleet/hyperfleet-operator-catalog`.
 
@@ -89,11 +89,12 @@ For local development and installation, set your Quay username to automatically 
    ```
 3. **Build the bundle image:**
    ```bash
-   make bundle-build BUNDLE_IMG=... RELATED_IMAGE_HYPERFLEET_OPERATOR=... RELATED_IMAGE_HYPERFLEET_API=... RELATED_IMAGE_HYPERFLEET_SENTINEL=...
+   make bundle-build BUNDLE_IMG=... RELATED_IMAGE_HYPERFLEET_OPERATOR=... RELATED_IMAGE_HYPERFLEET_API=... RELATED_IMAGE_HYPERFLEET_SENTINEL=... RELATED_IMAGE_HYPERFLEET_DESIRE_STORE=...
    # default BUNDLE_IMG=quay.io/$QUAY_USER/hyperfleet-operator-bundle:v$(VERSION)
    # default RELATED_IMAGE_HYPERFLEET_OPERATOR=quay.io/$QUAY_USER/hyperfleet-operator:$(IMG_TAG)
    # default RELATED_IMAGE_HYPERFLEET_API=quay.io/redhat-services-prod/hyperfleet-tenant/hyperfleet/hyperfleet-api:latest
    # default RELATED_IMAGE_HYPERFLEET_SENTINEL=quay.io/redhat-services-prod/hyperfleet-tenant/hyperfleet/hyperfleet-sentinel:latest
+   # default RELATED_IMAGE_HYPERFLEET_DESIRE_STORE=quay.io/redhat-services-prod/hyperfleet-tenant/hyperfleet/hyperfleet-desire-store:latest
    # default VERSION = 0.0.1
    ```
    `bundle-build` writes the operator image reference

@@ -31,11 +31,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/openshift-hyperfleet/hyperfleet-operator/test/utils"
 )
@@ -44,11 +46,12 @@ import (
 const serviceAccountName = "hyperfleet-operator-controller-manager"
 
 const (
-	apiOperandName      = "hyperfleet-api"
-	apiConfigMapName    = "hyperfleet-api-config"
-	postgresOperandName = "hyperfleet-postgres"
-	rabbitmqOperandName = "hyperfleet-rabbitmq"
-	postgresSecretName  = "hyperfleet-db"
+	apiOperandName        = "hyperfleet-api"
+	apiConfigMapName      = "hyperfleet-api-config"
+	postgresOperandName   = "hyperfleet-postgres"
+	rabbitmqOperandName   = "hyperfleet-rabbitmq"
+	postgresSecretName    = "hyperfleet-db"
+	postgresTLSSecretName = "e2e-postgres-tls"
 )
 
 const (
@@ -83,10 +86,20 @@ const (
 //go:embed secure_curl_command.txt
 var secureMetricsCurlCommand string
 
-const cleanupTimeout = 30 * time.Second
+const cleanupTimeout = 2 * time.Minute
+
+func requiresExplicitUID() bool {
+	if kindMode {
+		return true
+	}
+	out, err := utils.Run(exec.Command("kubectl", "api-resources", "--api-group=security.openshift.io", "-o", "name"))
+	Expect(err).NotTo(HaveOccurred())
+	return !slices.Contains(strings.Fields(out), "securitycontextconstraints.security.openshift.io")
+}
 
 var _ = Describe("hyperfleet-operator", Ordered, func() {
 	var controllerPodName string
+	var postgres *postgresFixture
 
 	BeforeAll(func() {
 		if kindMode {
@@ -101,8 +114,10 @@ var _ = Describe("hyperfleet-operator", Ordered, func() {
 			Expect(err).NotTo(HaveOccurred(), "Failed to install CRDs")
 
 			By("deploying the operator")
+			// The deferred Desire Store component must not require an image at startup.
 			cmd = exec.Command("make", "deploy", fmt.Sprintf("OPERATOR_IMG=%s", kindOperatorImg),
-				fmt.Sprintf("RELATED_IMAGE_HYPERFLEET_OPERATOR=%s", kindOperatorImg))
+				fmt.Sprintf("RELATED_IMAGE_HYPERFLEET_OPERATOR=%s", kindOperatorImg),
+				"RELATED_IMAGE_HYPERFLEET_DESIRE_STORE=")
 			_, err = utils.Run(cmd)
 			Expect(err).NotTo(HaveOccurred(), "Failed to deploy the operator")
 		}
@@ -130,9 +145,12 @@ var _ = Describe("hyperfleet-operator", Ordered, func() {
 		runCleanup("cleaning up the metrics server certificate",
 			"kubectl", "delete", "secret", metricsServerCertificateSecret, "-n", namespace,
 			"--ignore-not-found=true", "--wait=false")
-		runCleanup("cleaning up the referenced database Secret",
-			"kubectl", "delete", "secret", postgresSecretName, "-n", namespace,
-			"--ignore-not-found=true", "--wait=false")
+		if postgres != nil {
+			By("cleaning up the PostgreSQL fixture")
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
+			defer cancel()
+			cleanupErrors = append(cleanupErrors, postgres.cleanup(cleanupCtx))
+		}
 		runCleanup("cleaning up the e2e metrics reader binding",
 			"kubectl", "delete", "clusterrolebinding", metricsReaderBinding, "--ignore-not-found=true", "--wait=false")
 
@@ -169,6 +187,14 @@ var _ = Describe("hyperfleet-operator", Ordered, func() {
 				_, _ = fmt.Fprintf(GinkgoWriter, "Kubernetes events:\n%s", eventsOutput)
 			} else {
 				_, _ = fmt.Fprintf(GinkgoWriter, "Failed to get Kubernetes events: %s", err)
+			}
+			for _, resourceType := range sentinelResourceTypes {
+				deployment := sentinelOperandNames(resourceType).Deployment
+				cmd = exec.Command("kubectl", "logs", "deployment/"+deployment, "-n", namespace)
+				output, logsErr := utils.Run(cmd)
+				if logsErr == nil {
+					_, _ = fmt.Fprintf(GinkgoWriter, "%s logs:\n%s\n", deployment, output)
+				}
 			}
 
 			for _, podName := range []string{plainMetricsCurlPod, secureMetricsCurlPod} {
@@ -539,10 +565,22 @@ var _ = Describe("hyperfleet-operator", Ordered, func() {
 		})
 
 		It("should provision a PostgreSQL database and the referenced Secrets before creating a HyperFleetConfig", func() {
-			By("deploying a disposable PostgreSQL database")
-			cmd := exec.Command("kubectl", "apply", "-f", "test/e2e/postgres.yaml", "-n", namespace)
-			_, err := utils.Run(cmd)
+			var err error
+			postgres, err = newPostgresFixture(namespace)
 			Expect(err).NotTo(HaveOccurred())
+			ca := postgres.createTLSFixture([]string{
+				postgresOperandName, postgresOperandName + "." + namespace + ".svc"})
+			explicitUID := requiresExplicitUID()
+			By("deploying a disposable PostgreSQL database")
+			Expect(postgres.create(context.Background())).To(Succeed())
+			var cmd *exec.Cmd
+			if explicitUID {
+				// OpenShift assigns a UID and fsGroup through its SCC; other clusters need explicit values.
+				cmd = exec.Command("kubectl", "patch", "deployment", postgresOperandName, "-n", namespace,
+					"--type=merge", "-p", `{"spec":{"template":{"spec":{"securityContext":{"runAsUser":999,"fsGroup":999}}}}}`)
+				_, err = utils.Run(cmd)
+				Expect(err).NotTo(HaveOccurred())
+			}
 
 			By("waiting for PostgreSQL to accept the migration connection")
 			cmd = exec.Command("kubectl", "rollout", "status", "deployment", postgresOperandName,
@@ -550,18 +588,54 @@ var _ = Describe("hyperfleet-operator", Ordered, func() {
 			_, err = utils.Run(cmd)
 			Expect(err).NotTo(HaveOccurred())
 
-			By("creating the referenced database Secret")
-			cmd = exec.Command("kubectl", "create", "secret", "generic", postgresSecretName,
-				"-n", namespace,
-				"--from-literal=db.host="+postgresOperandName,
-				"--from-literal=db.port=5432",
-				"--from-literal=db.name=hyperfleet",
-				"--from-literal=db.user=hyperfleet",
-				"--from-literal=db.password=password",
-			)
+			By("provisioning the documented Desire Store roles and schema")
+			provisionDesireStore()
+			By("creating the API database Secret")
+			postgres.createDatabaseSecret(ca)
+		})
+
+		It("should enforce PostgreSQL ingress isolation", func() {
+			Expect(postgres).NotTo(BeNil(), "PostgreSQL fixture was not provisioned; run the provisioning spec first")
+			By("proving the CNI enforces PostgreSQL ingress isolation")
+			explicitUID := requiresExplicitUID()
+			canaryUID := ""
+			if explicitUID {
+				canaryUID = `"runAsUser":65534,`
+			}
+			canary := `{"spec":{"securityContext":{"runAsNonRoot":true,` + canaryUID +
+				`"seccompProfile":{"type":"RuntimeDefault"}},"containers":[{"name":"canary",` +
+				`"image":"docker.io/library/busybox:1.36","command":["sleep","3600"],` +
+				`"securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}}]}}`
+			cmd := exec.Command("kubectl", "run", "e2e-postgres-canary", "-n", namespace,
+				"--image=docker.io/library/busybox:1.36", "--restart=Never", "--overrides="+canary,
+				"-o", `jsonpath={.metadata.uid}`)
+			uid, err := utils.Run(cmd)
+			if err == nil {
+				postgres.canaryUID = types.UID(strings.TrimSpace(uid))
+			}
+			Expect(err).NotTo(HaveOccurred())
+			Expect(strings.TrimSpace(uid)).NotTo(BeEmpty())
+			cmd = exec.Command("kubectl", "wait", "--for=condition=Ready", "pod/e2e-postgres-canary",
+				"-n", namespace, "--timeout=2m")
 			_, err = utils.Run(cmd)
 			Expect(err).NotTo(HaveOccurred())
-
+			connect := func() (string, error) {
+				out, err := utils.Run(exec.Command("kubectl", "exec", "e2e-postgres-canary", "-n", namespace,
+					"--", "sh", "-c", `if nc -z -w 3 "$1" 5432 2>/dev/null; then echo reachable; else echo blocked; fi`,
+					"sh", postgresOperandName))
+				return strings.TrimSpace(out), err
+			}
+			Eventually(connect).Should(Equal("reachable"))
+			cmd = exec.Command("kubectl", "create", "-f", "test/e2e/postgres-network-policy.yaml", "-n", namespace,
+				"-o", `jsonpath={.metadata.uid}`)
+			uid, err = utils.Run(cmd)
+			if err == nil {
+				postgres.policyUID = types.UID(strings.TrimSpace(uid))
+			}
+			Expect(err).NotTo(HaveOccurred())
+			Expect(strings.TrimSpace(uid)).NotTo(BeEmpty())
+			Eventually(connect).Should(Equal("blocked"))
+			Consistently(connect, 10*time.Second, 4*time.Second).Should(Equal("blocked"))
 		})
 	})
 
@@ -712,6 +786,34 @@ var _ = Describe("hyperfleet-operator", Ordered, func() {
 				}
 				Eventually(func(g Gomega) string { return sentinelReady(g) }).
 					Should(Equal("True"), "the %s Sentinel pod is not ready", resourceType)
+			}
+		})
+
+		It("rolls the API when its database Secret changes without rolling Sentinels", func() {
+			hash := func(deployment string) string {
+				GinkgoHelper()
+				out, err := utils.Run(exec.Command("kubectl", "get", "deployment", deployment, "-n", namespace,
+					"-o", `jsonpath={.spec.template.metadata.annotations.hyperfleet\.redhat\.com/config-hash}`))
+				Expect(err).NotTo(HaveOccurred())
+				return strings.TrimSpace(out)
+			}
+			apiHash := hash(apiOperandName)
+			Expect(apiHash).NotTo(BeEmpty())
+			sentinelHashes := make(map[string]string, len(sentinelResourceTypes))
+			for _, resourceType := range sentinelResourceTypes {
+				deployment := sentinelOperandNames(resourceType).Deployment
+				sentinelHashes[deployment] = hash(deployment)
+				Expect(sentinelHashes[deployment]).NotTo(BeEmpty())
+			}
+			_, err := utils.Run(exec.Command("kubectl", "annotate", "secret", postgresSecretName, "-n", namespace,
+				"--overwrite", "e2e.hyperfleet.io/rotation=verified"))
+			Expect(err).NotTo(HaveOccurred())
+			Eventually(func() string { return hash(apiOperandName) }).ShouldNot(Equal(apiHash))
+			_, err = utils.Run(exec.Command("kubectl", "rollout", "status", "deployment", apiOperandName,
+				"-n", namespace, "--timeout=3m"))
+			Expect(err).NotTo(HaveOccurred())
+			for deployment, before := range sentinelHashes {
+				Expect(hash(deployment)).To(Equal(before))
 			}
 		})
 	})

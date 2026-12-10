@@ -1,0 +1,10 @@
+# Dependencies for running the operator on a local kind cluster. Not used by
+# the e2e suite or any release artifact. Applied by hack/local-kind/prereqs.sh.
+resources:
+  - certificates.yaml
+  - postgres.yaml
+  - rabbitmq.yaml
+configMapGenerator:
+  - name: dev-postgres-init
+    files:
+      - postgres-init.sql

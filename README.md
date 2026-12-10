@@ -8,6 +8,10 @@ Applier bindings through cluster-scoped `ManagementClusterRegistration` records.
 
 ## Getting Started
 
+- **Trying the operator on a local kind cluster:** `make local-up-kind` builds and
+  deploys the operator, provisions throwaway dependencies and applies a sample
+  `HyperFleetConfig`. See
+  [Quick start with kind](docs/developer-guide.md#quick-start-with-kind-local-up-kind).
 - **Contributing or developing locally:** follow the
   [developer guide](docs/developer-guide.md) for prerequisites, local validation,
   and end-to-end testing. Start with `make install-hooks` to set up the git
@@ -36,6 +40,7 @@ Applier bindings through cluster-scoped `ManagementClusterRegistration` records.
 - [OLM bundle, catalog, and development installation](docs/olm.md)
 - [OLM Classic release upgrade testing](docs/upgrade-testing.md)
 - [Disconnected OpenShift installation](docs/disconnected-install.md)
+- [PostgreSQL provisioning](docs/database-provisioning.md)
 - [Metrics reference](docs/metrics.md)
 
 The disconnected workflow mirrors the published catalog. The catalog selects

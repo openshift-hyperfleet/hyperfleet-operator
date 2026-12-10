@@ -139,7 +139,7 @@ func TestAggregateStatusDegradedPrecedence(t *testing.T) {
 
 	// missingSecrets and a reconcile error both set: missingSecrets takes
 	// precedence in the surfaced reason (it is usually the root cause).
-	aggregateStatus(cr, nil, false, []string{"database"}, errors.New("apply component \"api\": boom"))
+	aggregateStatus(cr, nil, false, []string{dbSecretHashID}, errors.New("apply component \"api\": boom"))
 	g.Expect(conditionByType(cr, hyperfleetv1alpha1.ConditionDegraded).Status).To(Equal(metav1.ConditionTrue))
 	g.Expect(conditionByType(cr, hyperfleetv1alpha1.ConditionDegraded).Reason).To(Equal(hyperfleetv1alpha1.ReasonReferencedSecretMissing))
 	g.Expect(conditionByType(cr, hyperfleetv1alpha1.ConditionDegraded).Message).To(ContainSubstring("database"))

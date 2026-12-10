@@ -108,6 +108,7 @@ test: manifests generate fmt vet setup-envtest ## Run tests.
 
 # Kind Targets
 KIND_CLUSTER ?= hyperfleet-operator-test-e2e
+KIND_NODE_IMAGE ?= kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
 
 .PHONY: check-kind
 check-kind: ## Check if Kind is installed, exit with error if not.
@@ -118,13 +119,13 @@ check-kind: ## Check if Kind is installed, exit with error if not.
 
 .PHONY: setup-kind-cluster
 setup-kind-cluster: check-kind ## Set up a Kind cluster for e2e tests if it does not exist
-	@case "$$($(KIND) get clusters)" in \
-		*"$(KIND_CLUSTER)"*) \
-			echo "Kind cluster '$(KIND_CLUSTER)' already exists. Skipping creation." ;; \
-		*) \
-			echo "Creating Kind cluster '$(KIND_CLUSTER)'..."; \
-			$(KIND) create cluster --name $(KIND_CLUSTER) ;; \
-	esac
+	@clusters="$$($(KIND) get clusters)"; \
+	if printf '%s\n' "$$clusters" | grep -Fxq -- "$(KIND_CLUSTER)"; then \
+		echo "Kind cluster '$(KIND_CLUSTER)' already exists. Skipping creation."; \
+	else \
+		echo "Creating Kind cluster '$(KIND_CLUSTER)'..."; \
+		$(KIND) create cluster --name $(KIND_CLUSTER) --image $(KIND_NODE_IMAGE); \
+	fi
 
 .PHONY: destroy-kind-cluster
 destroy-kind-cluster: check-kind ## Destroy the Kind cluster used for e2e tests
@@ -156,6 +157,101 @@ test-e2e-kind: setup-kind-cluster manifests generate fmt vet pre-e2e-checks ## R
 .PHONY: test-e2e-ci
 test-e2e-ci: manifests generate fmt vet pre-e2e-checks ## Run the e2e tests against a cluster with the operator already installed. Requires KUBECONFIG.
 	$(GO) test ./test/e2e/ -v -ginkgo.v --kind-mode=false --namespace=$(OPERATOR_NAMESPACE)
+
+##@ Local Kind Dev
+
+CERT_MANAGER_VERSION ?= v1.21.3
+CERT_MANAGER_URL ?= https://github.com/cert-manager/cert-manager/releases/download/$(CERT_MANAGER_VERSION)/cert-manager.yaml
+LOCAL_KIND_CLUSTER ?= hyperfleet
+LOCAL_IMG ?= localhost/hyperfleet-operator:dev-local
+LOCAL_PLATFORM ?= linux/$(shell $(GO) env GOARCH | sed -e 's/aarch64/arm64/' -e 's/x86_64/amd64/')
+# BUILD_IMAGES controls whether local-up-kind builds the operator image.
+# true (default): build from current checkout and load it — like hyperfleet-infra's local-up-kind with BUILD_IMAGES=true.
+# false: skip build, reuse whatever LOCAL_IMG already points at (e.g. a pre-built or pushed image).
+BUILD_IMAGES ?= true
+
+.PHONY: check-kubectl
+check-kubectl: ## Check if kubectl is installed.
+	@command -v $(KUBECTL) >/dev/null 2>&1 || { echo "kubectl is not installed"; exit 1; }
+
+.PHONY: check-local-kind-context
+check-local-kind-context: check-kind check-kubectl ## Verify kubectl points at the selected local Kind cluster.
+	@KIND=$(KIND) KUBECTL=$(KUBECTL) LOCAL_KIND_CLUSTER=$(LOCAL_KIND_CLUSTER) ./hack/local-kind/check-context.sh
+
+.PHONY: install-cert-manager
+install-cert-manager: check-local-kind-context ## Install cert-manager on the selected local Kind cluster.
+	@echo "Installing cert-manager $(CERT_MANAGER_VERSION)..."
+	@$(KUBECTL) --context kind-$(LOCAL_KIND_CLUSTER) apply -f $(CERT_MANAGER_URL)
+	@$(KUBECTL) --context kind-$(LOCAL_KIND_CLUSTER) wait --for=condition=Available deployment/cert-manager deployment/cert-manager-cainjector deployment/cert-manager-webhook --namespace cert-manager --timeout=180s
+	@deadline=$$((SECONDS + 180)); until printf '%s\n' 'apiVersion: cert-manager.io/v1' 'kind: Issuer' 'metadata:' '  name: local-kind-webhook-check' 'spec:' '  selfSigned: {}' | \
+		$(KUBECTL) --context kind-$(LOCAL_KIND_CLUSTER) --request-timeout=5s -n cert-manager create --dry-run=server -f - >/dev/null 2>&1; do \
+		if [ "$$SECONDS" -ge "$$deadline" ]; then echo "ERROR: cert-manager admission webhook did not become ready" >&2; exit 1; fi; \
+		sleep 2; \
+	done
+	@echo "OK: cert-manager installed"
+
+.PHONY: uninstall-cert-manager
+uninstall-cert-manager: check-local-kind-context ## Uninstall cert-manager from the selected local Kind cluster.
+	@echo "Uninstalling cert-manager $(CERT_MANAGER_VERSION)..."
+	@$(KUBECTL) --context kind-$(LOCAL_KIND_CLUSTER) delete -f $(CERT_MANAGER_URL) --ignore-not-found
+	@echo "OK: cert-manager uninstalled"
+
+.PHONY: local-kind-load-image
+local-kind-load-image: check-kind check-container-tool ## Build and load operator image into kind (docker/podman aware).
+ifeq ($(BUILD_IMAGES),true)
+	@echo "Building operator image $(LOCAL_IMG) for $(LOCAL_PLATFORM) with $(CONTAINER_TOOL)..."
+	@$(MAKE) image OPERATOR_IMG=$(LOCAL_IMG) PLATFORM=$(LOCAL_PLATFORM) CONTAINER_TOOL=$(CONTAINER_TOOL)
+else
+	@if [ "$(BUILD_IMAGES)" != "false" ]; then echo "ERROR: BUILD_IMAGES must be true or false" >&2; exit 1; fi
+	@echo "BUILD_IMAGES=false: skipping image build, reusing $(LOCAL_IMG)"
+	@$(CONTAINER_TOOL) inspect $(LOCAL_IMG) >/dev/null 2>&1 || { echo "ERROR: image $(LOCAL_IMG) not found locally; build it with 'make image OPERATOR_IMG=$(LOCAL_IMG)' or set BUILD_IMAGES=true"; exit 1; }
+endif
+	@echo "Loading image into kind cluster $(LOCAL_KIND_CLUSTER)..."
+	@if [ "$(CONTAINER_TOOL)" = "podman" ]; then \
+		tmpdir=$$(mktemp -d); \
+		trap 'rm -rf $$tmpdir' EXIT; \
+		trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP; \
+		archive=$$tmpdir/operator.tar; \
+		echo "Saving image with podman..."; \
+		podman save --format docker-archive -o $$archive $(LOCAL_IMG); \
+		echo "Loading archive into kind..."; \
+		$(KIND) load image-archive $$archive --name $(LOCAL_KIND_CLUSTER); \
+	else \
+		$(KIND) load docker-image $(LOCAL_IMG) --name $(LOCAL_KIND_CLUSTER); \
+	fi
+	@echo "OK: image loaded"
+
+.PHONY: local-kind-deploy-operator
+local-kind-deploy-operator: check-local-kind-context check-container-tool ## Install CRDs and deploy operator into kind.
+	@echo "Installing CRDs and deploying operator $(LOCAL_IMG)..."
+	@OPERATOR_NAMESPACE=$(OPERATOR_NAMESPACE) LOCAL_IMG=$(LOCAL_IMG) CONTAINER_TOOL=$(CONTAINER_TOOL) KIND=$(KIND) KUBECTL=$(KUBECTL) LOCAL_KIND_CLUSTER=$(LOCAL_KIND_CLUSTER) ./hack/local-kind/deploy.sh
+	@$(KUBECTL) --context kind-$(LOCAL_KIND_CLUSTER) -n $(OPERATOR_NAMESPACE) rollout status deployment/hyperfleet-operator-controller-manager --timeout=120s
+	@echo "OK: operator deployed"
+
+.PHONY: local-kind-prereqs
+local-kind-prereqs: check-local-kind-context ## Provision PostgreSQL, RabbitMQ and the Secrets they need (hack/local-kind).
+	@OPERATOR_NAMESPACE=$(OPERATOR_NAMESPACE) KIND=$(KIND) KUBECTL=$(KUBECTL) LOCAL_KIND_CLUSTER=$(LOCAL_KIND_CLUSTER) ./hack/local-kind/prereqs.sh
+
+.PHONY: local-kind-apply-cr
+local-kind-apply-cr: check-local-kind-context ## Apply the sample HyperFleetConfig.
+	@$(KUBECTL) --context kind-$(LOCAL_KIND_CLUSTER) apply -f config/samples/hyperfleet_v1alpha1_hyperfleetconfig.yaml
+	@echo "Inspect: kubectl get hyperfleetconfig cluster -o jsonpath='{range .status.conditions[*]}{.type}={.status} ({.reason}){\"\\n\"}{end}'"
+
+.PHONY: local-up-kind
+local-up-kind: check-kind check-container-tool ## Create a kind cluster with the operator and everything a HyperFleetConfig needs (docker/podman).
+	@echo "Cluster: $(LOCAL_KIND_CLUSTER), Namespace: $(OPERATOR_NAMESPACE), Image: $(LOCAL_IMG), Platform: $(LOCAL_PLATFORM), Tool: $(CONTAINER_TOOL), Build: $(BUILD_IMAGES)"
+	@$(MAKE) setup-kind-cluster KIND_CLUSTER=$(LOCAL_KIND_CLUSTER)
+	@$(KIND) export kubeconfig --name $(LOCAL_KIND_CLUSTER)
+	@$(MAKE) install-cert-manager
+	@$(MAKE) local-kind-load-image
+	@$(MAKE) local-kind-deploy-operator
+	@$(MAKE) local-kind-prereqs
+	@$(MAKE) local-kind-apply-cr
+	@$(KUBECTL) --context kind-$(LOCAL_KIND_CLUSTER) get pods -n $(OPERATOR_NAMESPACE)
+
+.PHONY: local-down-kind
+local-down-kind: check-kind ## Delete the local kind cluster.
+	@$(KIND) delete cluster --name $(LOCAL_KIND_CLUSTER)
 
 ##@ Upgrade Testing
 
@@ -255,6 +351,7 @@ OPERATOR_IMG ?= $(IMG_REGISTRY)/$(IMG_NAME):$(IMG_TAG)
 export RELATED_IMAGE_HYPERFLEET_OPERATOR ?= $(OPERATOR_IMG)
 export RELATED_IMAGE_HYPERFLEET_API ?= quay.io/redhat-services-prod/hyperfleet-tenant/hyperfleet/hyperfleet-api:latest
 export RELATED_IMAGE_HYPERFLEET_SENTINEL ?= quay.io/redhat-services-prod/hyperfleet-tenant/hyperfleet/hyperfleet-sentinel:latest
+export RELATED_IMAGE_HYPERFLEET_DESIRE_STORE ?= quay.io/redhat-services-prod/hyperfleet-tenant/hyperfleet/hyperfleet-desire-store:latest
 # Sentinel broker backend: rabbitmq (the operator's default, no extra settings) or
 # googlepubsub, which also needs BROKER_GOOGLEPUBSUB_PROJECT_ID. Only googlepubsub
 # adds broker variables to the operator Deployment (config/overlays/googlepubsub).

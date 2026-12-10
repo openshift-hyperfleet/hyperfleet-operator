@@ -38,7 +38,7 @@ spec:
             - name: RABBITMQ_DEFAULT_USER
               value: hyperfleet
             - name: RABBITMQ_DEFAULT_PASS
-              value: password
+              value: hyperfleet
           readinessProbe:
             tcpSocket:
               port: amqp
@@ -62,5 +62,5 @@ stringData:
   # Same-namespace short DNS name: the Secret, the RabbitMQ Service, and the
   # Sentinel pods that consume it all live in the operator's namespace.
   # Test-only credentials; never reuse outside of test environments.
-  BROKER_RABBITMQ_URL: amqp://hyperfleet:password@hyperfleet-rabbitmq:5672/
+  BROKER_RABBITMQ_URL: amqp://hyperfleet:hyperfleet@hyperfleet-rabbitmq:5672/
 ---

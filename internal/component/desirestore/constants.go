@@ -37,6 +37,7 @@ const (
 	WristbandAlgorithm = "ES256"
 
 	wristbandAudience        = "desire-store-api"
+	partitionClaim           = "hf_partition"
 	tokenReviewAudience      = "hyperfleet-desire-store"
 	callerClassRemoteApplier = "remote-applier"
 	callerClassFleetScoped   = "fleet-scoped"

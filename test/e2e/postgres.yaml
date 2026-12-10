@@ -28,9 +28,18 @@ spec:
       labels:
         app.kubernetes.io/name: hyperfleet-postgres
     spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: postgresql
           image: docker.io/library/postgres:14.2
+          args: ["-c", "ssl=on", "-c", "ssl_cert_file=/tls/tls.crt", "-c", "ssl_key_file=/tls/tls.key"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
           ports:
             - name: postgresql
               containerPort: 5432
@@ -40,7 +49,7 @@ spec:
             - name: POSTGRES_USER
               value: hyperfleet
             - name: POSTGRES_PASSWORD
-              value: password
+              value: hyperfleet
             - name: PGDATA
               value: /var/lib/postgresql/data/pgdata
           readinessProbe:
@@ -48,12 +57,20 @@ spec:
               command:
                 - sh
                 - -c
-                - pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+                - pg_isready -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"
             initialDelaySeconds: 2
             periodSeconds: 2
           volumeMounts:
             - name: data
               mountPath: /var/lib/postgresql/data
+            - name: certificate
+              mountPath: /tls
+              readOnly: true
       volumes:
         - name: data
           emptyDir: {}
+        - name: certificate
+          secret:
+            secretName: e2e-postgres-tls
+            # PostgreSQL permits a root-owned private key with group-read access.
+            defaultMode: 0640

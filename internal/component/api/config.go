@@ -20,14 +20,15 @@ import (
 	"fmt"
 
 	"sigs.k8s.io/yaml"
+
+	"github.com/openshift-hyperfleet/hyperfleet-operator/internal/component"
 )
 
 // This file renders the API's config.yaml from the HyperFleetConfig spec
 // (HYPERFLEET-1408). The rendered document is a strict subset of the API's
 // configuration surface (github.com/openshift-hyperfleet/hyperfleet-api,
 // pkg/config): only the keys the operator owns are emitted; everything else
-// falls back to the API's own defaults. In particular the database block is
-// deliberately absent — database credentials are delivered via a read-only
+// falls back to the API's own defaults. Database credentials are delivered via a read-only
 // Secret mount and HYPERFLEET_DATABASE_*_FILE env vars pointing at it (see the
 // env var const block below), never written into config.yaml and never
 // inlined as literal values anywhere in the pod spec.
@@ -48,6 +49,7 @@ const (
 	// optional.
 	dbMountPath = configMountPath + "/db"
 	dbVolume    = "db"
+	dbSSLMode   = component.DBSSLMode
 
 	// dbHostFilePath etc. are the five database credential keys as files, fed to
 	// the API's database.{host,port,name,username,password}_file.
@@ -82,18 +84,17 @@ const (
 	bindAllHost = "0.0.0.0"
 )
 
-// Secret data keys the operator reads. These are a shared source of truth: the
-// deployment builder (render.go) wires them into volume mounts and the
-// controller reads the same keys for the rollout hash.
+// Secret data keys consumed by the API through its mounted Secrets.
 const (
 	// Database credential keys (spec.api.database.secretRef). Note the API
 	// consumes db.user as HYPERFLEET_DATABASE_USERNAME — the Secret key and the
 	// env var name intentionally differ (matching the API Helm chart).
-	SecretKeyDBHost     = "db.host"
-	SecretKeyDBPort     = "db.port"
-	SecretKeyDBName     = "db.name"
-	SecretKeyDBUser     = "db.user"
-	SecretKeyDBPassword = "db.password"
+	SecretKeyDBHost     = component.DBSecretKeyHost
+	SecretKeyDBPort     = component.DBSecretKeyPort
+	SecretKeyDBName     = component.DBSecretKeyName
+	SecretKeyDBUser     = component.DBSecretKeyUser
+	SecretKeyDBPassword = component.DBSecretKeyPassword
+	SecretKeyDBCA       = component.DBSecretKeyCA
 
 	// TLS keys (spec.api.tls.secretRef), a kubernetes.io/tls Secret.
 	SecretKeyTLSCert = "tls.crt"
@@ -178,10 +179,20 @@ type configInput struct {
 // ApplicationConfig. Fields are pointers/omitempty where "absent" must mean
 // "fall back to the API default" rather than "explicit zero value".
 type apiConfig struct {
+	Database databaseConfig     `json:"database"`
 	Server   serverConfig       `json:"server"`
 	Health   endpointConfig     `json:"health"`
 	Metrics  endpointConfig     `json:"metrics"`
 	Entities []EntityDescriptor `json:"entities,omitempty"`
+}
+
+type databaseConfig struct {
+	SSL databaseSSLConfig `json:"ssl"`
+}
+
+type databaseSSLConfig struct {
+	Mode         string `json:"mode"`
+	RootCertFile string `json:"root_cert_file"`
 }
 
 type serverConfig struct {
@@ -223,6 +234,7 @@ type jwtIssuerConfig struct {
 // renderConfig serializes the operator-owned config subset. It returns an error when JWT is enabled but no JWKS source is resolved or the issuer is empty.
 func renderConfig(in configInput) (string, error) {
 	cfg := apiConfig{
+		Database: databaseConfig{SSL: databaseSSLConfig{Mode: dbSSLMode, RootCertFile: dbMountPath + "/" + SecretKeyDBCA}},
 		Server: serverConfig{
 			Host: bindAllHost,
 			Port: portHTTP,

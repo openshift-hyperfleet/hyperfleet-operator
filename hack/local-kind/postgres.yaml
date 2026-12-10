@@ -1,0 +1,68 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: dev-postgres
+spec:
+  selector:
+    app.kubernetes.io/name: dev-postgres
+  ports:
+    - name: postgresql
+      port: 5432
+      targetPort: postgresql
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dev-postgres
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: dev-postgres
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: dev-postgres
+    spec:
+      initContainers:
+        # Copy the key for postgres ownership with mode 0600. PostgreSQL also
+        # accepts root-owned keys with mode 0640 and a group readable by postgres.
+        - name: prepare-tls
+          image: docker.io/library/postgres:14
+          command: ["sh", "-c", "cp /certs/tls.crt /certs/tls.key /tls/ && chown 999:999 /tls/* && chmod 0600 /tls/tls.key"]
+          volumeMounts:
+            - {name: certificate, mountPath: /certs, readOnly: true}
+            - {name: tls, mountPath: /tls}
+      containers:
+        - name: postgresql
+          image: docker.io/library/postgres:14
+          args: ["-c", "ssl=on", "-c", "ssl_cert_file=/tls/tls.crt", "-c", "ssl_key_file=/tls/tls.key"]
+          ports:
+            - {name: postgresql, containerPort: 5432}
+          env:
+            - {name: POSTGRES_DB, value: hyperfleet}
+            - {name: POSTGRES_USER, value: hyperfleet}
+            # Keep in sync with hack/local-kind/prereqs.sh.
+            - {name: POSTGRES_PASSWORD, value: hyperfleet}
+            - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
+          readinessProbe:
+            exec:
+              # Over TCP: while the image runs /docker-entrypoint-initdb.d it
+              # serves only a unix socket, so a socket probe would report ready
+              # before postgres-init.sql has finished.
+              command: ["sh", "-c", "pg_isready -h 127.0.0.1 -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
+            initialDelaySeconds: 2
+            periodSeconds: 2
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/postgresql/data}
+            - {name: tls, mountPath: /tls, readOnly: true}
+            - {name: init, mountPath: /docker-entrypoint-initdb.d, readOnly: true}
+      volumes:
+        - {name: data, emptyDir: {}}
+        - {name: tls, emptyDir: {}}
+        - name: certificate
+          secret:
+            secretName: dev-postgres-tls
+        - name: init
+          configMap:
+            name: dev-postgres-init

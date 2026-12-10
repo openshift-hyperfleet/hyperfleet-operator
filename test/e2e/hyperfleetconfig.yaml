@@ -15,3 +15,9 @@ spec:
         tenantDimensions:
           tenancy_ocid:
             claim: tenancy_ocid
+  desireStore:
+    database:
+      migrationSecretRef:
+        name: desire-store-db-migrate
+      runtimeSecretRef:
+        name: desire-store-db-app

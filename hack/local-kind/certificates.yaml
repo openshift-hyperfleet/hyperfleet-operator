@@ -1,0 +1,44 @@
+# Local development CA and PostgreSQL serving certificate.
+# Requires cert-manager (make install-cert-manager).
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: dev-selfsigned
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: dev-ca
+spec:
+  isCA: true
+  commonName: hyperfleet-local-dev-ca
+  secretName: dev-ca
+  issuerRef:
+    name: dev-selfsigned
+    kind: Issuer
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: dev-ca
+spec:
+  ca:
+    secretName: dev-ca
+---
+# The database Secrets need the CA bundle as db.ca.crt; the API and Desire Store
+# connect with hostname verification against these names.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: dev-postgres
+spec:
+  secretName: dev-postgres-tls
+  dnsNames:
+    - dev-postgres
+    - dev-postgres.${OPERATOR_NAMESPACE}.svc
+  usages: [server auth]
+  issuerRef:
+    name: dev-ca
+    kind: Issuer
