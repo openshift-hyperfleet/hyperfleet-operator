@@ -16,10 +16,10 @@ patches:
       path: /spec/template/spec/containers/0/env/3
       value:
         name: RELATED_IMAGE_HYPERFLEET_OPERATOR
-        value: quay.io/redhat-services-prod/hyperfleet-tenant/hyperfleet/hyperfleet-operator@sha256:c98723649948007ff10e01daaa72cd0203a43ad36d496a581a668e52b650b38f
+        value: quay.io/redhat-services-prod/hyperfleet-tenant/hyperfleet/hyperfleet-operator@sha256:5567cb3ff157ddd2f46997a5cc06d1b248fca9e1d2a69576f9d943ad8b183423
     - op: replace
       path: /spec/template/spec/containers/0/image
-      value: quay.io/redhat-services-prod/hyperfleet-tenant/hyperfleet/hyperfleet-operator@sha256:c98723649948007ff10e01daaa72cd0203a43ad36d496a581a668e52b650b38f
+      value: quay.io/redhat-services-prod/hyperfleet-tenant/hyperfleet/hyperfleet-operator@sha256:5567cb3ff157ddd2f46997a5cc06d1b248fca9e1d2a69576f9d943ad8b183423
   target:
     kind: Deployment
     name: controller-manager
