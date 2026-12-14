@@ -14,7 +14,7 @@ COPY Makefile Makefile
 
 RUN make build-related-images-validator GOTOOLCHAIN=local
 
-FROM quay.io/konflux-ci/operator-sdk-builder:latest@sha256:90825c51d413c49fa355adb4aca40571b60ea94ad2a1e58d3e68e2801c84fa64 AS builder
+FROM quay.io/konflux-ci/operator-sdk-builder:latest@sha256:f9feee2e9afc234cf712ccbb5b5d7fce84475d516b681af9cb27779841b5a0d0 AS builder
 
 USER root
 WORKDIR /workdir
