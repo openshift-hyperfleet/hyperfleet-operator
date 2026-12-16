@@ -6,7 +6,7 @@ patches:
       path: /spec/template/spec/containers/0/env/1
       value:
         name: RELATED_IMAGE_HYPERFLEET_API
-        value: quay.io/redhat-services-prod/hyperfleet-tenant/hyperfleet/hyperfleet-api@sha256:a50eaaf443117e4e7b1962275bb006e6f12c6135975594f378d05c10d5795007
+        value: quay.io/redhat-services-prod/hyperfleet-tenant/hyperfleet/hyperfleet-api@sha256:44a946720303044cca5959328d447388599670c0a4043ef4bf72d729c6773de2
     - op: replace
       path: /spec/template/spec/containers/0/env/2
       value:
