@@ -14,4 +14,4 @@ entries:
       - name: hyperfleet-operator.v0.0.1
         skipRange: "<0.0.1"
   - schema: olm.bundle
-    image: quay.io/redhat-services-prod/hyperfleet-tenant/hyperfleet/hyperfleet-operator-bundle@sha256:4250ad25465ea4f72999849cdd93941141ce863ed5a5c36d7eb600c8d8bcf570
+    image: quay.io/redhat-services-prod/hyperfleet-tenant/hyperfleet/hyperfleet-operator-bundle@sha256:3b30265b7775d744ee6c7c3c2a8bba3d69ce92a3af8a2245c87bf18058ea0902
