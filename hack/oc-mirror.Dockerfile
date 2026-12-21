@@ -1,7 +1,7 @@
 # Container image providing oc-mirror v2 and skopeo for disconnected mirroring tests.
 # By default, downloads the official OpenShift release binary from mirror.openshift.com.
 
-FROM registry.access.redhat.com/ubi9/ubi-minimal@sha256:969c614c9128a36df6652a1b2a4e8cd20f3bb8ee0e95b4a2942389d374e82d74
+FROM registry.access.redhat.com/ubi9/ubi-minimal@sha256:47b58c9be571650bbf7007cd1a8249889cf72c0bfc2b01e62256284911d9d986
 
 ARG TARGETARCH
 ARG OCP_VERSION=4.18.18
