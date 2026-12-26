@@ -16,7 +16,7 @@ patches:
       path: /spec/template/spec/containers/0/env/3
       value:
         name: RELATED_IMAGE_HYPERFLEET_SENTINEL
-        value: quay.io/redhat-services-prod/hyperfleet-tenant/hyperfleet/hyperfleet-sentinel@sha256:bba2b77b284a2ae411ba9a33feb5609a090b61b1c34b81e7efe937086a338bb7
+        value: quay.io/redhat-services-prod/hyperfleet-tenant/hyperfleet/hyperfleet-sentinel@sha256:82ee2653f465796ff8b30debe841a22af021282713443302efd5bc54d7b70fd1
     - op: replace
       path: /spec/template/spec/containers/0/env/4
       value:
