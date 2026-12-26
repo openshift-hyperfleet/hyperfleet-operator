@@ -518,3 +518,95 @@ func TestAggregateStatusComponentDegradedPublishedInPerComponentStatus(t *testin
 	g.Expect(apiDegraded.Status).To(Equal(metav1.ConditionTrue))
 	g.Expect(apiDegraded.Reason).To(Equal(hyperfleetv1alpha1.ReasonProgressDeadlineExceeded))
 }
+
+// HYPERFLEET-1537: a gateway with missing prerequisites must never roll up to
+// top-level Available=True; its Degraded condition carries through.
+func TestAggregateStatusGatewayPrerequisiteMissingNeverAvailableTrue(t *testing.T) {
+	g := NewWithT(t)
+
+	cr := &hyperfleetv1alpha1.HyperFleetConfig{}
+	cr.Generation = 1
+	componentConditions := []hyperfleetv1alpha1.ComponentConditions{
+		componentEntry("api",
+			condition(hyperfleetv1alpha1.ConditionAvailable, metav1.ConditionTrue, hyperfleetv1alpha1.ReasonDeploymentAvailable),
+			condition(hyperfleetv1alpha1.ConditionProgressing, metav1.ConditionFalse, hyperfleetv1alpha1.ReasonRolloutComplete)),
+		componentEntry("gateway",
+			condition(hyperfleetv1alpha1.ConditionAvailable, metav1.ConditionFalse, hyperfleetv1alpha1.ReasonGatewayPrerequisiteMissing),
+			condition(hyperfleetv1alpha1.ConditionProgressing, metav1.ConditionTrue, hyperfleetv1alpha1.ReasonGatewayPrerequisiteMissing),
+			condition(hyperfleetv1alpha1.ConditionDegraded, metav1.ConditionTrue, hyperfleetv1alpha1.ReasonGatewayPrerequisiteMissing)),
+	}
+
+	aggregateStatus(cr, componentConditions, true, nil, nil)
+
+	available := conditionByType(cr, hyperfleetv1alpha1.ConditionAvailable)
+	g.Expect(available.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(available.Reason).To(Equal(hyperfleetv1alpha1.ReasonGatewayPrerequisiteMissing))
+
+	degraded := conditionByType(cr, hyperfleetv1alpha1.ConditionDegraded)
+	g.Expect(degraded.Status).To(Equal(metav1.ConditionTrue))
+	g.Expect(degraded.Reason).To(Equal(hyperfleetv1alpha1.ReasonGatewayPrerequisiteMissing))
+
+	progressing := conditionByType(cr, hyperfleetv1alpha1.ConditionProgressing)
+	g.Expect(progressing.Status).To(Equal(metav1.ConditionTrue))
+
+	gatewayDegraded := componentConditionByType(cr, "gateway", hyperfleetv1alpha1.ConditionDegraded)
+	g.Expect(gatewayDegraded.Status).To(Equal(metav1.ConditionTrue))
+	g.Expect(gatewayDegraded.Reason).To(Equal(hyperfleetv1alpha1.ReasonGatewayPrerequisiteMissing))
+}
+
+// HYPERFLEET-1537: a rejected AuthConfig surfaces as top-level Degraded
+// naming the gateway, not a generic reconcile error.
+func TestAggregateStatusAuthConfigInvalidIsDegraded(t *testing.T) {
+	g := NewWithT(t)
+
+	cr := &hyperfleetv1alpha1.HyperFleetConfig{}
+	cr.Generation = 1
+	componentConditions := []hyperfleetv1alpha1.ComponentConditions{
+		componentEntry("api",
+			condition(hyperfleetv1alpha1.ConditionAvailable, metav1.ConditionTrue, hyperfleetv1alpha1.ReasonDeploymentAvailable),
+			condition(hyperfleetv1alpha1.ConditionProgressing, metav1.ConditionFalse, hyperfleetv1alpha1.ReasonRolloutComplete)),
+		componentEntry("gateway",
+			condition(hyperfleetv1alpha1.ConditionAvailable, metav1.ConditionFalse, hyperfleetv1alpha1.ReasonAuthConfigInvalid),
+			condition(hyperfleetv1alpha1.ConditionProgressing, metav1.ConditionFalse, hyperfleetv1alpha1.ReasonRolloutComplete),
+			condition(hyperfleetv1alpha1.ConditionDegraded, metav1.ConditionTrue, hyperfleetv1alpha1.ReasonAuthConfigInvalid)),
+	}
+
+	aggregateStatus(cr, componentConditions, true, nil, nil)
+
+	degraded := conditionByType(cr, hyperfleetv1alpha1.ConditionDegraded)
+	g.Expect(degraded.Status).To(Equal(metav1.ConditionTrue))
+	g.Expect(degraded.Reason).To(Equal(hyperfleetv1alpha1.ReasonAuthConfigInvalid))
+
+	available := conditionByType(cr, hyperfleetv1alpha1.ConditionAvailable)
+	g.Expect(available.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(available.Reason).To(Equal(hyperfleetv1alpha1.ReasonAuthConfigInvalid))
+}
+
+// HYPERFLEET-1537: an applied-but-not-ready AuthConfig is pending
+// (Progressing=True), not degraded.
+func TestAggregateStatusAuthConfigNotReadyIsPendingNotDegraded(t *testing.T) {
+	g := NewWithT(t)
+
+	cr := &hyperfleetv1alpha1.HyperFleetConfig{}
+	cr.Generation = 1
+	componentConditions := []hyperfleetv1alpha1.ComponentConditions{
+		componentEntry("gateway",
+			condition(hyperfleetv1alpha1.ConditionAvailable, metav1.ConditionFalse, hyperfleetv1alpha1.ReasonAuthConfigNotReady),
+			condition(hyperfleetv1alpha1.ConditionProgressing, metav1.ConditionTrue, hyperfleetv1alpha1.ReasonAuthConfigNotReady),
+			condition(hyperfleetv1alpha1.ConditionDegraded, metav1.ConditionFalse, hyperfleetv1alpha1.ReasonAsExpected)),
+	}
+
+	aggregateStatus(cr, componentConditions, true, nil, nil)
+
+	available := conditionByType(cr, hyperfleetv1alpha1.ConditionAvailable)
+	g.Expect(available.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(available.Reason).To(Equal(hyperfleetv1alpha1.ReasonAuthConfigNotReady))
+
+	progressing := conditionByType(cr, hyperfleetv1alpha1.ConditionProgressing)
+	g.Expect(progressing.Status).To(Equal(metav1.ConditionTrue))
+	g.Expect(progressing.Reason).To(Equal(hyperfleetv1alpha1.ReasonAuthConfigNotReady))
+
+	degraded := conditionByType(cr, hyperfleetv1alpha1.ConditionDegraded)
+	g.Expect(degraded.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(degraded.Reason).To(Equal(hyperfleetv1alpha1.ReasonAsExpected))
+}
