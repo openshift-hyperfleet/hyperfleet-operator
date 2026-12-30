@@ -28,3 +28,21 @@ patches:
   target:
     kind: Deployment
     name: controller-manager
+- patch: |-
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: controller-manager
+    spec:
+      template:
+        spec:
+          containers:
+          - name: manager
+            env:
+            - name: RELATED_IMAGE_HYPERFLEET_GATEWAY_AUTHORINO
+              value: registry.redhat.io/rhcl-1/authorino-rhel9@sha256:fb72464b7c88f036afad7667ccdbe7a465919a5722f492e7da3598399ac13c16
+            - name: RELATED_IMAGE_HYPERFLEET_GATEWAY_ENVOY
+              value: registry.redhat.io/openshift-service-mesh/istio-proxyv2-rhel9@sha256:ae0042b86a8eb4cbf5c784f24a4ddebfff23e69e972f812aa31f30e800f68954
+  target:
+    kind: Deployment
+    name: controller-manager

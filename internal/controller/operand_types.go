@@ -17,6 +17,8 @@ limitations under the License.
 package controller
 
 import (
+	"slices"
+
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -27,9 +29,9 @@ import (
 // NamespacedOperandTypes is the single source of truth for the namespaced
 // objects rendered by the bundle components. Callers receive fresh objects so
 // the returned values can safely be used as cache map keys and watch inputs.
-// The list must stay aligned with the namespaced operand RBAC markers below.
-func NamespacedOperandTypes() []client.Object {
-	return []client.Object{
+// Both the cache and watches append only the gateway types selected at startup.
+func NamespacedOperandTypes(gatewayTypes ...client.Object) []client.Object {
+	base := []client.Object{
 		&appsv1.Deployment{},
 		&corev1.Service{},
 		&corev1.ServiceAccount{},
@@ -38,4 +40,5 @@ func NamespacedOperandTypes() []client.Object {
 		&rbacv1.RoleBinding{},
 		&networkingv1.NetworkPolicy{},
 	}
+	return slices.Concat(base, gatewayTypes)
 }

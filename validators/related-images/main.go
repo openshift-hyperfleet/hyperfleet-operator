@@ -92,7 +92,19 @@ type env struct {
 
 func main() {
 	csvPath := flag.String("csv", "", "path to a CSV file (standalone mode)")
+	supplementFrom := flag.String("supplement-from", "", "merge relatedImages from this source CSV into -csv and exit")
 	flag.Parse()
+	if *supplementFrom != "" {
+		if *csvPath == "" || flag.NArg() != 0 {
+			fmt.Fprintln(os.Stderr, "-supplement-from requires exactly one generated CSV through -csv")
+			os.Exit(1)
+		}
+		if err := supplementFile(*csvPath, *supplementFrom); err != nil {
+			fmt.Fprintf(os.Stderr, "failed to supplement relatedImages: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	var result manifestResult
 	if *csvPath != "" {

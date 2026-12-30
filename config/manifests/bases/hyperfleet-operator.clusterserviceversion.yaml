@@ -99,4 +99,15 @@ spec:
   provider:
     name: Red Hat
     url: https://github.com/openshift-hyperfleet
+  # The standalone bootstrap consumes these images. Listing them for mirroring
+  # does not make OLM the owner of the shared controllers or their CRDs.
+  relatedImages:
+  - name: gateway-envoy-controller
+    image: quay.io/rh-ee-dandreev/hf-envoy-gateway-test@sha256:c3479496cad4cc37e68fb16f9aa7522834984a7d9c93552223283032f47836ab
+  - name: gateway-authorino-operator
+    image: registry.redhat.io/rhcl-1/authorino-rhel9-operator@sha256:dd4629ca035b962fce6871fcab1e5e54bc24312a952fe0454a657c18b9b29402
+  - name: gateway-cert-manager
+    image: registry.redhat.io/cert-manager/jetstack-cert-manager-rhel9@sha256:fc851c7419e0127778c56c085633fe96fd0d1fe4840f0ec297f03332d43130c0
+  - name: gateway-cert-manager-acmesolver
+    image: registry.redhat.io/cert-manager/jetstack-cert-manager-acmesolver-rhel9@sha256:4869bfc7b7f646925d337987d838c37aca6246b32c173156c961e25baef8571b
   version: 0.0.0

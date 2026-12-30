@@ -42,10 +42,11 @@ const brokerConfigHeader = `# Broker configuration for the hyperfleet-broker lib
 `
 
 type configInput struct {
-	ResourceType string
-	APIBaseURL   string
-	BrokerTopic  string
-	HasParent    bool
+	ResourceType   string
+	APIBaseURL     string
+	ThroughGateway bool
+	BrokerTopic    string
+	HasParent      bool
 }
 
 // sentinelConfig and its nested types are the operator-owned subset of
@@ -82,6 +83,7 @@ type hyperfleetAPIClientConfig struct {
 	BaseURL string      `json:"base_url"`
 	Version string      `json:"version"`
 	Timeout string      `json:"timeout"`
+	CAFile  string      `json:"ca_file,omitempty"`
 	Auth    *authConfig `json:"auth,omitempty"`
 }
 
@@ -148,15 +150,23 @@ type messageDataConfig struct {
 
 // renderConfig serializes config.yaml for one instance.
 func renderConfig(in configInput) (string, error) {
+	scheme := "Bearer"
+	if in.ThroughGateway {
+		scheme = "ServiceAccount"
+	}
 	APIClientConfig := &hyperfleetAPIClientConfig{
 		BaseURL: in.APIBaseURL,
 		Version: apiClientVersion,
 		Timeout: apiClientTimeout,
 		Auth: &authConfig{
 			TokenPath:     ServiceAccountTokenPath + "/" + ServiceAccountTokenFileName,
-			Scheme:        "Bearer",
+			Scheme:        scheme,
 			TokenCacheTTL: "30s",
 		},
+	}
+	if in.ThroughGateway {
+		// Sentinel reads the CA at startup and adds it only to the API client's trust pool.
+		APIClientConfig.CAFile = gatewayCAPath
 	}
 
 	msgDecision, err := constructMessageDecision(in.ResourceType)

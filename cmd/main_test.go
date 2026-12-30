@@ -28,6 +28,8 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -114,6 +116,19 @@ func TestCacheByObjectKeepsNamespacedScopeAndAddsPolicyObjects(t *testing.T) {
 	}
 	if want := len(namespaced) + len(policyTypes); len(got) != want {
 		t.Errorf("cacheByObject() returned %d types, want %d", len(got), want)
+	}
+}
+
+func TestNamespacedCacheScopesDiscoveredGatewayObjects(t *testing.T) {
+	t.Parallel()
+	const operatorNamespace = "test-operator"
+	gateway := &unstructured.Unstructured{}
+	gateway.SetGroupVersionKind(schema.GroupVersionKind{
+		Group: "gateway.networking.k8s.io", Version: "v1", Kind: "Gateway",
+	})
+	config := namespacedCacheByObject(operatorNamespace, gateway)[gateway]
+	if _, ok := config.Namespaces[operatorNamespace]; !ok || len(config.Namespaces) != 1 {
+		t.Fatalf("gateway watch cache must be scoped to %q, got %v", operatorNamespace, config.Namespaces)
 	}
 }
 

@@ -57,6 +57,25 @@ Why the gate: the team rule is that a component nudges the bundle only if the op
 
 ## Developer Installation
 
+### Optional gateway prerequisites
+
+For local gateway testing, run `make gateway-prerequisites` with the install
+identity before creating a classic OLM `Subscription` or OLM v1
+`ClusterExtension`. This is the same checksum-verified bootstrap used by
+`make deploy GATEWAY_PREREQUISITES=true`, but does not install the HyperFleet
+manager. The gateway APIs and shared controllers are not owned by the
+HyperFleet bundle. The bootstrap supports Kubernetes 1.33–1.36, the window
+qualified for the pinned prerequisite versions, and refuses to run on other
+versions; the base operator's own Kubernetes floor is unchanged. For an
+existing installation, restart the manager if it
+started before those APIs became available. This workflow does not change base
+operator installation requirements or qualify gateway support on OpenShift.
+
+Bundle generation preserves the bootstrap-only image inventory alongside the
+images that Operator SDK discovers from the manager Deployment. When changing a
+prerequisite pin, update the base ClusterServiceVersion's `spec.relatedImages`
+with the pinned manifests so catalog mirroring includes the shared images.
+
 ### Prerequisites
 - go version v1.26.7+
 - docker version 18.06+

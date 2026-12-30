@@ -168,6 +168,22 @@ sample only after replacing its example values with reachable dependencies.
 See [Component Install Tracker](component-install-tracker.md) for latest
 requirements regarding installation of operator.
 
+### Gateway prerequisite bootstrap (development)
+
+Select the connected test cluster in your kubeconfig and use an installer authorized to create shared controllers, custom resource definitions, admission resources, and their access grants.
+
+```sh
+make deploy GATEWAY_PREREQUISITES=true
+```
+
+The Envoy proxy, cert-manager and Authorino images come from `registry.redhat.io`, which requires authentication. A cluster without a global pull secret needs credentials on every node. See [Kind node registry credentials](#kind-node-registry-credentials).
+
+The command verifies the [pinned manifests](../config/gateway-prerequisites/README.md), installs missing prerequisites, and waits for readiness before deploying the operator. It does not enable or expose the gateway. The bootstrap runs only on Kubernetes 1.33–1.36, the window qualified for the pinned prerequisites, independent of the base operator's support floor.
+
+- **Retry:** Rerun an interrupted bootstrap. Compatible prerequisites are reused unchanged. Fix partial or incompatible prerequisite sets installed by another tool through their original installer.
+- **Restart:** The opt-in deploy restarts an existing manager when needed. If you install prerequisites separately, restart the manager so it can watch the gateway resources.
+- **Default deploy and removal:** Plain `make deploy` skips bootstrap and may restart the manager after an opt-in deploy. `make undeploy` leaves shared prerequisites in place.
+
 ### Quick start with kind (`local-up-kind`)
 
 For trying the operator or iterating on it without following the install docs by
@@ -259,6 +275,50 @@ The test suite runs to completion or failure. On completion the Kind cluster get
 ```sh
 make destroy-kind-cluster KIND_CLUSTER=hyperfleet-operator-dev
 ```
+
+Use the separate gateway scenario to test the opt-in install on a clean
+disposable Kind cluster. It leaves cert-manager installation to the gateway
+bootstrap, then verifies workload readiness, drift repair, route recreation,
+generated Envoy Deployment recreation, and garbage collection while shared
+prerequisites remain installed.
+Give the Kind nodes `registry.redhat.io` credentials first, as described in
+[Kind node registry credentials](#kind-node-registry-credentials), and point
+`KUBECONFIG` at the dedicated cluster's file:
+
+```sh
+make test-e2e-gateway-kind KIND_CLUSTER=hyperfleet-gateway-dev
+```
+
+#### Kind node registry credentials
+
+The gateway pulls the Envoy proxy, cert-manager and Authorino from
+`registry.redhat.io`. A Kind node has no global pull secret, so the pods stay in
+`ImagePullBackOff` until the kubelet on each node holds credentials. You need a
+Red Hat registry account or a registry service account.
+
+1. Write a `config.json` with inline `auths` credentials for `registry.redhat.io`.
+   A `credsStore` or `credHelpers` entry does not work, because the node has no
+   credential helper binary.
+2. Set `KUBECONFIG` to a dedicated file and create the cluster by name. The
+   target `pre-e2e-checks` fails unless `KUBECONFIG` is set and the file exists.
+   Pass a node image inside the Kubernetes 1.33–1.36 window of the pinned
+   prerequisites. A newer default node image makes the bootstrap fail.
+3. Copy the file to each node and restart the kubelet. Use `podman` instead of
+   `docker` when kind runs on podman.
+
+```sh
+export KUBECONFIG="$PWD/hyperfleet-gateway-dev.kubeconfig"
+kind create cluster --name hyperfleet-gateway-dev --image kindest/node:v1.36.1
+for node in $(kind get nodes --name hyperfleet-gateway-dev); do
+  docker cp /path/to/config.json "${node}:/var/lib/kubelet/config.json"
+  docker exec "${node}" systemctl restart kubelet.service
+done
+make test-e2e-gateway-kind KIND_CLUSTER=hyperfleet-gateway-dev
+```
+
+The make target reuses the existing cluster of that name. A passing run deletes
+the cluster, so repeat the procedure for each new cluster. Do not commit the
+`config.json` file.
 
 ### E2E - CI
 
